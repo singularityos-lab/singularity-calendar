@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity.Calendar;
 using Singularity.Widgets;
@@ -222,7 +222,7 @@ namespace Singularity.Apps.Calendar {
     }
 
     public class DateButton : Box {
-        private Gtk.Calendar calendar;
+        private Sit.Calendar calendar;
         private MenuButton button;
         private DateTime _date;
 
@@ -242,7 +242,7 @@ namespace Singularity.Apps.Calendar {
         public DateButton (DateTime initial) {
             Object (orientation: Orientation.HORIZONTAL, spacing: 0);
             valign = Align.CENTER;
-            calendar = new Gtk.Calendar ();
+            calendar = new Sit.Calendar ();
             var pop = new Popover ();
             pop.child = calendar;
             button = new MenuButton ();

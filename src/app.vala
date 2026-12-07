@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Gee;
 using Singularity;
@@ -209,18 +209,18 @@ namespace Singularity.Apps.Calendar {
         public async void restore_model (Variant model) throws Error {
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             if (w is CalendarWindow) return "calendar";
             if (w is EventEditor) return "editor";
             return "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             if (w is EventEditor) return ((EventEditor) w).save_migration ();
             return ((CalendarWindow) w).save_migration ();
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind == "editor") return ensure_window ().restore_editor (data);
             if (kind != "calendar") return null;
             var w = ensure_window ();
@@ -311,11 +311,11 @@ namespace Singularity.Apps.Calendar {
         }
 
         private void setup_styles () {
-            var provider = new Gtk.CssProvider ();
+            var provider = new Sit.CssProvider ();
             provider.load_from_string (CAL_CSS);
-            Gtk.StyleContext.add_provider_for_display (
+            Sit.StyleContext.add_provider_for_display (
                 Gdk.Display.get_default (), provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+                Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
 
         private const string CAL_CSS = """.singularity-app:not(.ssd-mode) .cal-views > * {

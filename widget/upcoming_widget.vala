@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 using Singularity.Calendar;
@@ -23,17 +23,17 @@ namespace SingularityCalendarWidget {
         }
         private WidgetSize[] _sizes;
 
-        public Gtk.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
             return new UpcomingInstance (size);
         }
     }
 
-    public class UpcomingInstance : Gtk.Box {
+    public class UpcomingInstance : Sit.Box {
         private const int MAX_ROWS = 6;
         private static CssProvider? css = null;
         private CalendarManager mgr;
-        private Gtk.Box list;
-        private Gtk.Box? week = null;
+        private Sit.Box list;
+        private Sit.Box? week = null;
         private uint tick_id = 0;
         private ulong changed_id = 0;
         private ulong providers_id = 0;
@@ -53,7 +53,7 @@ namespace SingularityCalendarWidget {
             AccountCalendars.register_all (mgr);
 
             if (size.w >= 4) {
-                week = new Gtk.Box (Orientation.HORIZONTAL, 2);
+                week = new Sit.Box (Orientation.HORIZONTAL, 2);
                 week.homogeneous = true;
                 week.hexpand = true;
                 week.valign = Align.FILL;
@@ -61,7 +61,7 @@ namespace SingularityCalendarWidget {
                 append (week);
             }
 
-            list = new Gtk.Box (Orientation.VERTICAL, 2);
+            list = new Sit.Box (Orientation.VERTICAL, 2);
             list.hexpand = true;
             list.vexpand = true;
             list.valign = Align.START;
@@ -179,7 +179,7 @@ namespace SingularityCalendarWidget {
             if (week != null) fill_week (events, now, week_start);
         }
 
-        private void clear (Gtk.Box box) {
+        private void clear (Sit.Box box) {
             Widget? child;
             while ((child = box.get_first_child ()) != null) box.remove (child);
         }
@@ -247,8 +247,8 @@ namespace SingularityCalendarWidget {
             var button = new Button ();
             button.has_frame = false;
             button.add_css_class ("overview-calendar-row");
-            var box = new Gtk.Box (Orientation.HORIZONTAL, 8);
-            var dot = new Gtk.Box (Orientation.HORIZONTAL, 0);
+            var box = new Sit.Box (Orientation.HORIZONTAL, 8);
+            var dot = new Sit.Box (Orientation.HORIZONTAL, 0);
             dot.add_css_class ("cal-event-dot");
             dot.valign = Align.CENTER;
             CalendarLayout.tint (dot, event_color (evt));
@@ -274,7 +274,7 @@ namespace SingularityCalendarWidget {
             clear (week);
             for (int i = 0; i < 7; i++) {
                 var day = week_start.add_days (i);
-                var column = new Gtk.Box (Orientation.VERTICAL, 4);
+                var column = new Sit.Box (Orientation.VERTICAL, 4);
                 column.halign = Align.CENTER;
                 var name = new Label (CalendarLayout.weekday_label (i, true));
                 name.add_css_class ("overview-calendar-weekday");
@@ -287,7 +287,7 @@ namespace SingularityCalendarWidget {
                 foreach (var evt in events) {
                     if (!CalendarLayout.covers_day (evt, day)) continue;
                     if (count < 4) {
-                        var bar = new Gtk.Box (Orientation.HORIZONTAL, 0);
+                        var bar = new Sit.Box (Orientation.HORIZONTAL, 0);
                         bar.add_css_class ("cal-event-dot");
                         bar.add_css_class ("overview-calendar-bar");
                         bar.set_size_request (22, 5);
