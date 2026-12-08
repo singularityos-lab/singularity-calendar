@@ -269,7 +269,7 @@ namespace Singularity.Apps.Calendar {
                 if (!exists) attendees.add (new CalendarAttendee (email, name));
             }
             people_entry.text = bad ? text : "";
-            if (bad) show_error (_("Some addresses are not valid email addresses."));
+            if (bad) show_error (_("Some email addresses are invalid."));
             rebuild_people ();
         }
 
@@ -382,7 +382,7 @@ namespace Singularity.Apps.Calendar {
                 return;
             }
             if (calendars.size == 0) {
-                show_error (_("There is no calendar to save this event to."));
+                show_error (_("No calendar to save this event to. Add one in Settings."));
                 return;
             }
             if (people_entry.text.strip () != "") add_people ();

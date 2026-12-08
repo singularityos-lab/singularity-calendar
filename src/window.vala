@@ -374,7 +374,7 @@ namespace Singularity.Apps.Calendar {
 
         private void on_editor_saved (CalendarEvent? original, CalendarEvent edited) {
             if (original != null && original.occurrence_start != null && original.is_recurring ()) {
-                ask_scope (_("Save Recurring Event"), _("Apply the change to this event only, or to the whole series?"), (scope) => {
+                ask_scope (_("Save Recurring Event"), _("Change only this event or the whole series?"), (scope) => {
                     store.save (original, edited, scope);
                     maybe_invite (original, edited);
                 });
@@ -401,7 +401,7 @@ namespace Singularity.Apps.Calendar {
             if (!changed) return;
             var dlg = new ConfirmDialog (app, original == null ? _("Send Invitations?") : _("Send Updates?"), "mail-send-symbolic",
                 ngettext ("Email the event to %d person so they can add it to their calendar and reply.",
-                          "Email the event to %d people so they can add it to their calendar and reply.",
+                          "Emails the event to %d people.",
                           edited.attendees.size).printf (edited.attendees.size),
                 _("Send"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
@@ -440,7 +440,7 @@ namespace Singularity.Apps.Calendar {
                 return;
             }
             var dlg = new ConfirmDialog (app, _("Delete Event?"), "user-trash-symbolic",
-                _("\"%s\" will be removed from your calendar.").printf (evt.title), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Deletes \"%s\".").printf (evt.title), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             bool notify_people = evt.attendees != null && evt.attendees.size > 0 && organized_by_me (evt);
             if (notify_people) dlg.set_secondary (_("Delete and Notify"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
@@ -462,7 +462,7 @@ namespace Singularity.Apps.Calendar {
             var list = new Gee.ArrayList<CalendarEvent?> ();
             list.add (copy);
             get_clipboard ().set_text (Ics.serialize (list));
-            toast (_("Event copied. Pick a day and press Ctrl+V to paste it."));
+            toast (_("Event copied. Select a day and press Ctrl+V."));
         }
 
         private void copy_event_to (CalendarEvent evt, DateTime start) {
@@ -544,7 +544,7 @@ namespace Singularity.Apps.Calendar {
                 });
                 return;
             }
-            toast (_("This event no longer exists"));
+            toast (_("Event deleted"));
         }
 
         private void open_details (CalendarEvent evt, Widget source, Gdk.Rectangle? rect) {
@@ -774,7 +774,7 @@ namespace Singularity.Apps.Calendar {
             string title = invite ? _("Invitation") : _("Import Events");
             string text = invite
                 ? _("Add \"%s\" to your calendar to reply.").printf (doc.events[0].title)
-                : ngettext ("%d event will be added.", "%d events will be added.", doc.events.size).printf (doc.events.size);
+                : ngettext ("%d event will be added.", "Adds %d events.", doc.events.size).printf (doc.events.size);
             var dlg = new ConfirmDialog (app, title, "x-office-calendar-symbolic", text, invite ? _("Add") : _("Import"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             var drop = new ChoiceButton.from_strings (names);
@@ -813,7 +813,7 @@ namespace Singularity.Apps.Calendar {
 
         public void subscribe_dialog () {
             var dlg = new ConfirmDialog (app, _("Subscribe to Calendar"), null,
-                _("Paste the sharing link of a calendar, such as one from Proton Calendar, Google or Outlook. It stays read-only and updates every 30 minutes."),
+                _("A sharing link from Proton Calendar, Google, Outlook or another service. Read-only, refreshed every 30 minutes."),
                 _("Subscribe"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             var link = new Entry ();
@@ -902,7 +902,7 @@ namespace Singularity.Apps.Calendar {
 
         private void confirm_unsubscribe (WebCalendarProvider provider) {
             var dlg = new ConfirmDialog (app, _("Unsubscribe?"), "user-trash-symbolic",
-                _("\"%s\" will be removed from this computer. The calendar itself is not changed.").printf (provider.name),
+                _("Removes \"%s\" from this computer. The online calendar stays unchanged.").printf (provider.name),
                 _("Unsubscribe"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.response.connect ((r) => {
@@ -1002,7 +1002,7 @@ namespace Singularity.Apps.Calendar {
             if (account != null && account.attention == "reauth") return _("Sign in again in Settings");
             if (p.synced.last_error != "" && !p.synced.offline) return _("Sync failed: %s").printf (p.synced.last_error);
             var set = AccountCalendars.register_all (mgr).collections.get_set (p.account_id);
-            if (p.synced.offline || (set != null && set.last_error != "")) return _("Offline, changes will sync later");
+            if (p.synced.offline || (set != null && set.last_error != "")) return _("Offline. Changes sync when back online.");
             if (p.synced.syncing && p.synced.last_sync == 0) return _("Syncing…");
             if (p.read_only) return _("Read-only");
             return null;
@@ -1125,7 +1125,7 @@ namespace Singularity.Apps.Calendar {
 
         private void confirm_delete_calendar (LocalProvider provider) {
             var dlg = new ConfirmDialog (app, _("Delete Calendar?"), "user-trash-symbolic",
-                _("\"%s\" and all of its events will be deleted.").printf (provider.name), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Deletes \"%s\" and all its events.").printf (provider.name), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.response.connect ((r) => {
                 if (r != ConfirmDialog.Response.PRIMARY) return;

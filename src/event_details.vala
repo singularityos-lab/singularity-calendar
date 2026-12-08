@@ -303,7 +303,7 @@ namespace Singularity.Apps.Calendar {
             empty.is_section = true;
             empty.app_icon_name = "dev.sinty.calendar";
             empty.title = _("Nothing Planned");
-            empty.add_action ("x-office-calendar", _("New Event"), _("Add something to your calendar"), () => activate_action ("app.new-event", null));
+            empty.add_action ("x-office-calendar", _("New Event"), _("No events"), () => activate_action ("app.new-event", null));
             empty.add_action ("document-open", _("Import"), _("Events from a calendar file"), () => activate_action ("app.import", null));
             empty.add_action ("network-workgroup", _("Subscribe to a Link"), _("Follow a calendar published online"), () => activate_action ("app.subscribe", null));
             empty.vexpand = true;

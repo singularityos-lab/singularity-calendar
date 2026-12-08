@@ -72,7 +72,7 @@ namespace Singularity.Apps.Calendar {
             var uri = new StringBuilder ("mailto:");
             uri.append (Uri.escape_string (string.joinv (",", recipients), "@", false));
             uri.append ("?subject=" + Uri.escape_string (subject, null, false));
-            uri.append ("&body=" + Uri.escape_string (body + "\n" + _("The invitation file is saved at %s").printf (attachment), null, false));
+            uri.append ("&body=" + Uri.escape_string (body + "\n" + _("Invitation saved to %s").printf (attachment), null, false));
             try {
                 AppInfo.launch_default_for_uri (uri.str, null);
                 return true;
