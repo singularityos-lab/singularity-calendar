@@ -145,7 +145,7 @@ namespace SingularityCalendarWidget {
     min-height: 5px;
 }
 """);
-            StyleContext.add_provider_for_display (Gdk.Display.get_default (), css, STYLE_PROVIDER_PRIORITY_USER + 1);
+            StyleContext.add_provider_for_display (Sit.Display.get_default (), css, STYLE_PROVIDER_PRIORITY_USER + 1);
         }
 
         private void reload () {

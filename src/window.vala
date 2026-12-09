@@ -144,16 +144,16 @@ namespace Singularity.Apps.Calendar {
 
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((keyval, code, state) => {
-                if (keyval == Gdk.Key.Escape && agenda_view.searching) {
+                if (keyval == Sit.Key.Escape && agenda_view.searching) {
                     search.text = "";
                     return true;
                 }
-                bool ctrl = (state & Gdk.ModifierType.CONTROL_MASK) != 0;
-                if (ctrl && (keyval == Gdk.Key.v || keyval == Gdk.Key.V) && !(get_focus () is Editable)) {
+                bool ctrl = (state & Sit.ModifierType.CONTROL_MASK) != 0;
+                if (ctrl && (keyval == Sit.Key.v || keyval == Sit.Key.V) && !(get_focus () is Editable)) {
                     paste_event.begin ();
                     return true;
                 }
-                if (ctrl && (keyval == Gdk.Key.c || keyval == Gdk.Key.C) && focused_event != null && !(get_focus () is Editable)) {
+                if (ctrl && (keyval == Sit.Key.c || keyval == Sit.Key.C) && focused_event != null && !(get_focus () is Editable)) {
                     copy_event (focused_event);
                     return true;
                 }
@@ -538,7 +538,7 @@ namespace Singularity.Apps.Calendar {
                 if (evt.id != event_id || evt.calendar_id != calendar_id || evt.start_time.to_unix () != start_unix) continue;
                 Timeout.add (120, () => {
                     int w = view_stack.get_width ();
-                    Gdk.Rectangle rect = { w / 2, 60, 1, 1 };
+                    Sit.Rectangle rect = { w / 2, 60, 1, 1 };
                     open_details (evt, view_stack, rect);
                     return Source.REMOVE;
                 });
@@ -547,7 +547,7 @@ namespace Singularity.Apps.Calendar {
             toast (_("Event deleted"));
         }
 
-        private void open_details (CalendarEvent evt, Widget source, Gdk.Rectangle? rect) {
+        private void open_details (CalendarEvent evt, Widget source, Sit.Rectangle? rect) {
             string? task = null;
             if (evt.calendar_id == "local-dev.sinty.tasks" && evt.id.has_prefix ("task-") && Capabilities.available (Contracts.TASKS)) task = evt.id.substring (5);
             if (task != null) {
@@ -650,9 +650,9 @@ namespace Singularity.Apps.Calendar {
             var master = provider != null ? provider.find_event (evt.id) : null;
             CalendarEvent target = master ?? evt;
             target.occurrence_start = null;
-            string dir = Path.build_filename (Environment.get_user_cache_dir (), "singularity", "calendar-share");
+            string dir = GLib.Path.build_filename (Environment.get_user_cache_dir (), "singularity", "calendar-share");
             DirUtils.create_with_parents (dir, 0700);
-            string path = Path.build_filename (dir, "%s.ics".printf ((target.title != "" ? target.title : "event").replace ("/", "-")));
+            string path = GLib.Path.build_filename (dir, "%s.ics".printf ((target.title != "" ? target.title : "event").replace ("/", "-")));
             var list = new Gee.ArrayList<CalendarEvent?> ();
             list.add (target);
             try {
