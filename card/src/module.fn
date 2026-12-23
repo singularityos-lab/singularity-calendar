@@ -1,0 +1,22 @@
+package calendarcard
+
+import sinty
+import sinty.i18n as i18n
+import sinty.services
+import texts
+
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
+
+extern c fn CardEntry(intent *const u8, args *const u8, result *const u8) String as singularity_calendar_card_new {
+    discard intent
+    discard args
+    var answer = ""
+    // SAFETY: the caller passes a text that ends with a zero and lives across this call.
+    unsafe { answer = texts.TextFromPointer(result) }
+    i18n.BindDomain("singularity-calendar", i18n.ProgramLocaleDirectory())
+    const manager = sinty.CalendarManagerDefault()
+    sinty.LocalProviderRegisterAll(manager)
+    sinty.WebCalendarRegisterAll(manager)
+    services.AccountCalendarsRegisterAll(manager)
+    sinty.AgentCardHandle(NewAgentCard(answer))
+}

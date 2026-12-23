@@ -69,9 +69,6 @@ if get_option('legacy_vala')
     install: true,
     install_dir: get_option('libdir') / 'singularity' / 'cards'
   )
-  install_data('widget/dev.sinty.calendar.upcoming.widget',
-    install_dir: get_option('datadir') / 'singularity' / 'widgets'
-  )
 elif foundation_binary == ''
   foundationc = find_program('foundationc')
   custom_target('singularity-calendar',
@@ -90,6 +87,60 @@ else
     install_dir: get_option('bindir')
   )
 endif
+
+foundation_widget = get_option('foundation_widget')
+
+if not get_option('legacy_vala') and foundation_widget == ''
+  widget_bundle = custom_target('widget-bundle',
+    output: 'widget-bundle',
+    command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'widget',
+              '--backend', 'llvm', '--kind', 'shared', '-o', '@OUTPUT@'],
+    build_always_stale: true
+  )
+  custom_target('widget-module',
+    input: widget_bundle,
+    output: 'libsingularity-calendar-widget.so',
+    command: ['cp', '@INPUT@' / 'lib' / 'libsingularity_calendar_widget.so', '@OUTPUT@'],
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'widgets'
+  )
+elif not get_option('legacy_vala')
+  install_data(foundation_widget,
+    rename: 'libsingularity-calendar-widget.so',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('libdir') / 'singularity' / 'widgets'
+  )
+endif
+
+foundation_card = get_option('foundation_card')
+
+if not get_option('legacy_vala') and foundation_card == ''
+  card_bundle = custom_target('card-bundle',
+    output: 'card-bundle',
+    command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'card',
+              '--backend', 'llvm', '--kind', 'shared', '-o', '@OUTPUT@'],
+    build_always_stale: true
+  )
+  custom_target('card-module',
+    input: card_bundle,
+    output: 'libsingularity-calendar-card.so',
+    command: ['cp', '@INPUT@' / 'lib' / 'libsingularity_calendar_card.so', '@OUTPUT@'],
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'cards'
+  )
+elif not get_option('legacy_vala')
+  install_data(foundation_card,
+    rename: 'libsingularity-calendar-card.so',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('libdir') / 'singularity' / 'cards'
+  )
+endif
+
+install_data('widget/dev.sinty.calendar.upcoming.widget',
+  install_dir: get_option('datadir') / 'singularity' / 'widgets'
+)
 
 install_data('card/dev.sinty.calendar.card',
   install_dir: get_option('datadir') / 'singularity' / 'cards'
