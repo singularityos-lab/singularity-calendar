@@ -1,7 +1,16 @@
 # List of source files containing translatable strings.
-src/app.vala
-src/local_provider.vala
-src/main.vala
-src/window.vala
-src/search.vala
-widget/upcoming_widget.vala
+singularity-calendar/src/agendaview.fn
+singularity-calendar/src/app.fn
+singularity-calendar/src/calendarbus.fn
+singularity-calendar/src/calendars.fn
+singularity-calendar/src/dates.fn
+singularity-calendar/src/eventdetails.fn
+singularity-calendar/src/eventeditor.fn
+singularity-calendar/src/eventstore.fn
+singularity-calendar/src/intents.fn
+singularity-calendar/src/invitations.fn
+singularity-calendar/src/recurrenceeditor.fn
+singularity-calendar/src/search.fn
+singularity-calendar/src/style.fn
+singularity-calendar/src/windowevents.fn
+singularity-calendar/src/window.fn

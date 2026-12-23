@@ -1,0 +1,65 @@
+package main
+
+import sit.gio as gio
+import texts
+
+fn secondUsec() i64 { 1000000 }
+
+fn minuteUsec() i64 { 60000000 }
+
+fn kept(moved Option<gio.DateTime>, from gio.DateTime) gio.DateTime {
+    match moved {
+        Some(found): found.Clone()
+        None: from.Clone()
+    }
+}
+
+fn nowLocal() gio.DateTime {
+    const now = gio.NewDateTimeNowLocal() else { panic("the clock cannot be read") }
+    now
+}
+
+fn plusDays(date gio.DateTime, days i32) gio.DateTime { kept(date.AddDays(days), date) }
+
+fn plusWeeks(date gio.DateTime, weeks i32) gio.DateTime { kept(date.AddWeeks(weeks), date) }
+
+fn plusMonths(date gio.DateTime, months i32) gio.DateTime { kept(date.AddMonths(months), date) }
+
+fn plusYears(date gio.DateTime, years i32) gio.DateTime { kept(date.AddYears(years), date) }
+
+fn plusHours(date gio.DateTime, hours i32) gio.DateTime { kept(date.AddHours(hours), date) }
+
+fn plusMinutes(date gio.DateTime, minutes i32) gio.DateTime { kept(date.AddMinutes(minutes), date) }
+
+fn plusSeconds(date gio.DateTime, seconds f64) gio.DateTime { kept(date.AddSeconds(seconds), date) }
+
+fn plusSpan(date gio.DateTime, span i64) gio.DateTime { kept(date.Add(span), date) }
+
+fn inLocal(date gio.DateTime) gio.DateTime { kept(date.ToLocal(), date) }
+
+fn localTime(date gio.DateTime, hour i32, minute i32, second f64) gio.DateTime {
+    kept(gio.NewDateTimeLocal(date.GetYear(), date.GetMonth(), date.GetDayOfMonth(), hour, minute, second), date)
+}
+
+fn startOfDay(date gio.DateTime) gio.DateTime { localTime(date, 0, 0, 0.0) }
+
+fn fromUnix(seconds i64) gio.DateTime { kept(gio.NewDateTimeFromUnixLocal(seconds), nowLocal()) }
+
+fn written(date gio.DateTime, pattern String) String {
+    const found = date.Format(pattern) else { "" }
+    found
+}
+
+fn stripped(date gio.DateTime, pattern String) String { texts.Trim(written(date, pattern)) }
+
+fn iso(date gio.DateTime) String {
+    const found = date.FormatIso8601() else { "" }
+    found
+}
+
+fn copyDate(date Option<gio.DateTime>) Option<gio.DateTime> {
+    match date {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}

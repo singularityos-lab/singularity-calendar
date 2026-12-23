@@ -1,0 +1,161 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.text
+import texts
+
+fn moment(day i32, hour i32, minute i32) gio.DateTime {
+    const date = gio.NewDateTimeUtc(2026, 3, day, hour, minute, 0.0) else { panic("no date") }
+    date
+}
+
+fn local(day i32, hour i32) gio.DateTime {
+    const date = gio.NewDateTimeLocal(2026, 3, day, hour, 0, 0.0) else { panic("no date") }
+    date
+}
+
+fn meeting(day i32, from i32, to i32) sinty.CalendarEvent {
+    var event = BlankEvent(moment(day, from, 0), moment(day, to, 0), false)
+    event.Title = "Meeting"
+    event.CalendarId = "local-work"
+    event
+}
+
+test "an event survives being kept for a restart" {
+    var event = meeting(4, 10, 11)
+    event.Location = "Room 2"
+    event.Description = "Bring the plans"
+    event.Recurrence = "FREQ=WEEKLY;COUNT=4"
+    event.Alarms.Push(15)
+    event.Alarms.Push(60)
+    event.Exdates.Append("2026-03-11T10:00:00Z")
+    event.Organizer = "ada@example.org"
+    event.OrganizerName = "Ada"
+    var guest = sinty.NewCalendarAttendee("bob@example.org", "Bob", "ACCEPTED")
+    guest.Role = "OPT-PARTICIPANT"
+    event.Attendees.Push($guest)
+    event.OccurrenceStart = .Some(moment(18, 10, 0))
+    const value = EventToVariant(event)
+    expect(value.Is(EventType()))
+    const back = EventFromVariant(value)
+    expect(back.Id == event.Id)
+    expect(back.Title == "Meeting" && back.CalendarId == "local-work")
+    expect(back.Location == "Room 2" && back.Description == "Bring the plans")
+    expect(back.StartTime.Compare(event.StartTime) == 0 && back.EndTime.Compare(event.EndTime) == 0)
+    expect(back.Recurrence == "FREQ=WEEKLY;COUNT=4")
+    var last = 0
+    back.Alarms.Visit(1, fn(minutes i32) void capture(&last) { last = minutes })
+    expect(back.Alarms.Len() == 2 && last == 60)
+    expect(back.Exdates.Len() == 1 && back.Exdates.At(0) == "2026-03-11T10:00:00Z")
+    expect(back.Organizer == "ada@example.org" && back.OrganizerName == "Ada")
+    expect(back.Attendees.Len() == 1)
+    const person = col.At(back.Attendees, 0)
+    expect(person.Email == "bob@example.org" && person.Role == "OPT-PARTICIPANT" && person.Status == "ACCEPTED")
+    const occurrence = copyDate(back.OccurrenceStart) else { panic("the occurrence is lost") }
+    expect(occurrence.Compare(moment(18, 10, 0)) == 0)
+}
+
+test "a series cut at a date keeps what came before" {
+    const counted = truncateRule("FREQ=DAILY;COUNT=10", moment(2, 9, 0), moment(5, 9, 0))
+    expect(counted.Remaining == 7)
+    const before = sinty.RecurrenceRuleParse(.Some(text.Copy(counted.Rule))) else { panic("no rule") }
+    expect(before.Count == 3 || before.Until.IsSome())
+    const without = truncateRule("FREQ=DAILY", moment(2, 9, 0), moment(5, 9, 0))
+    expect(text.Contains(without.Rule, "UNTIL="))
+}
+
+test "answers replace the state of one person" {
+    var people = col.NewVec<sinty.CalendarAttendee>()
+    people.Push(sinty.NewCalendarAttendee("a@x.org", "A", "NEEDS-ACTION"))
+    people.Push(sinty.NewCalendarAttendee("b@x.org", "B", "NEEDS-ACTION"))
+    const changed = answered(people, "B@X.org", "DECLINED")
+    expect(col.At(changed, 0).Status == "NEEDS-ACTION")
+    expect(col.At(changed, 1).Status == "DECLINED")
+    var answers = col.NewVec<sinty.CalendarAttendee>()
+    answers.Push(sinty.NewCalendarAttendee("c@x.org", "C", "ACCEPTED"))
+    answers.Push(sinty.NewCalendarAttendee("a@x.org", "A", "TENTATIVE"))
+    const merged = mergedAnswers(people, answers)
+    expect(merged.Len() == 3)
+    expect(col.At(merged, 0).Status == "TENTATIVE")
+}
+
+test "people are read from a written list" {
+    const read = ReadPeople("Ada Lovelace <ada@example.org>; bob@example.org, nobody")
+    expect(read.bad)
+    expect(read.people.Len() == 2)
+    expect(col.At(read.people, 0).Name == "Ada Lovelace")
+    expect(col.At(read.people, 0).Email == "ada@example.org")
+    expect(col.At(read.people, 1).Email == "bob@example.org")
+    expect(!ValidEmail("@example.org") && !ValidEmail("a@b") && !ValidEmail("a b@c.org"))
+}
+
+test "file names hold letters and digits only" {
+    expect(safeName("Lunch / Dinner") == "Lunch---Dinner")
+    expect(safeName("") == "event")
+}
+
+test "the time list has every quarter and the time asked for" {
+    const usual = DayTimes(600)
+    expect(usual.Contains("10:00"))
+    const exact = DayTimes(607)
+    expect(exact.Contains("10:07"))
+    expect(exact.Len() == usual.Len() + 1)
+}
+
+test "search results put what is to come first" {
+    var matches = col.NewVec<sinty.CalendarEvent>()
+    matches.Push(meeting(1, 9, 10))
+    matches.Push(meeting(2, 9, 10))
+    matches.Push(meeting(20, 9, 10))
+    var chore = meeting(21, 9, 10)
+    chore.CalendarId = tasksCalendar()
+    matches.Push($chore)
+    const ranked = RankEvents(matches, moment(10, 0, 0))
+    expect(ranked.Len() == 3)
+    expect(col.At(ranked, 0).Id == col.At(matches, 2).Id)
+    expect(col.At(ranked, 1).Id == col.At(matches, 1).Id)
+    expect(col.At(ranked, 2).Id == col.At(matches, 0).Id)
+}
+
+test "events near today are named by the day" {
+    const now = local(10, 12)
+    var event = BlankEvent(local(10, 15), local(10, 16), false)
+    expect(DescribeWhen(event, now) == "Today, 15:00")
+    event.StartTime = local(11, 15)
+    expect(DescribeWhen(event, now) == "Tomorrow, 15:00")
+    event.StartTime = local(9, 15)
+    event.AllDay = true
+    expect(DescribeWhen(event, now) == "Yesterday, all day")
+}
+
+test "free time leaves the busy hours and the weekend out" {
+    var events = col.NewVec<sinty.CalendarEvent>()
+    events.Push(meeting(6, 10, 11))
+    events.Push(meeting(6, 9, 10))
+    var whole = meeting(6, 0, 23)
+    whole.AllDay = true
+    events.Push($whole)
+    const rules = slotRules {
+        from = moment(6, 0, 0) to = moment(9, 0, 0) minutes = 30 opens = clock { hour = 9 minute = 0 } closes = clock { hour = 18 minute = 0 } weekends = false
+    }
+    const slots = freeSlots(events, rules)
+    expect(slots.Len() == 1)
+    slots.Visit(0, fn(free slot) void {
+        expect(free.start.Compare(moment(6, 11, 0)) == 0)
+        expect(free.end.Compare(moment(6, 18, 0)) == 0)
+    })
+}
+
+test "working hours are written as hours and minutes" {
+    const morning = hoursOf("08:30") else { panic("not read") }
+    expect(morning.hour == 8 && morning.minute == 30)
+    expect(refused("25:00") && refused("nine"))
+}
+
+fn refused(value String) bool {
+    const read = hoursOf(value) else { return true }
+    discard read
+    false
+}

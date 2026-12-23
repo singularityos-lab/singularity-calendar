@@ -1,0 +1,144 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct agendaState {
+    query String
+    from gio.DateTime
+}
+
+@threadlocal
+var agendas col.Map<agendaState> = col.NewMap<agendaState>()
+
+/// The list of what comes next, which also shows what a search finds.
+struct AgendaView {
+    Root sit.Box
+    key String
+    list sinty.CalendarAgenda
+    scroll sit.ScrolledWindow
+    empty sinty.WelcomePage
+    noMatch sinty.StatusPage
+
+    /// Returns a second handle of the same view.
+    fn Handle(self) AgendaView {
+        AgendaView {
+            Root = self.Root key = text.Copy(self.key) list = self.list.Share() scroll = self.scroll empty = self.empty noMatch = self.noMatch
+        }
+    }
+
+    fn change(self, change fn(&agendaState) void) void {
+        const key = text.Copy(self.key)
+        agendas.Edit(fn(&all col.Map<agendaState>) void capture(key, change) { discard all.Edit(key, change) })
+    }
+
+    fn query(self) String {
+        var found = ""
+        self.change(fn(&state agendaState) void capture(&found) { found = text.Copy(state.query) })
+        found
+    }
+
+    fn from(self) gio.DateTime {
+        var found Option<gio.DateTime> = .None
+        self.change(fn(&state agendaState) void capture(&found) { found = .Some(state.from.Clone()) })
+        const date = found else { nowLocal() }
+        date
+    }
+
+    /// Lists the events that follow a day.
+    fn SetDate(self, date gio.DateTime) void {
+        self.change(fn(&state agendaState) void capture(date) { state.from = startOfDay(date) })
+        self.Refresh()
+    }
+
+    /// Lists what matches a search; an empty one goes back to the days ahead.
+    fn SetQuery(self, value String) void {
+        self.change(fn(&state agendaState) void capture(value) { state.query = texts.Trim(value) })
+        self.Refresh()
+    }
+
+    /// Tells whether the list shows a search.
+    fn Searching(self) bool { self.query() != "" }
+
+    /// Reads the events again.
+    fn Refresh(self) void {
+        const agenda = self.Handle()
+        const manager = sinty.CalendarManagerDefault()
+        if self.Searching() {
+            const now = nowLocal()
+            manager.Search(self.query(), plusYears(now, -2), plusYears(now, 2),
+                fn($events col.Vec<sinty.CalendarEvent>) void capture($agenda) { agenda.show(events) })
+            return
+        }
+        const from = self.from()
+        manager.GetEvents(from, plusDays(from, 60), fn($events col.Vec<sinty.CalendarEvent>) void capture($agenda) { agenda.show(byStart($events)) })
+    }
+
+    fn show(self, events col.Vec<sinty.CalendarEvent>) void {
+        const query = self.query()
+        self.list.ShowEvents(events)
+        const none = events.Len() == 0
+        self.empty.Root.SetVisible(none && query == "")
+        self.noMatch.Root.SetVisible(none && query != "")
+        self.scroll.SetVisible(!none)
+        self.noMatch.SetDescription(i18n.Fill1(i18n.TrIn("singularity-calendar", "No events match “%s”."), query))
+    }
+}
+
+/// Sorts events by when they start, those at the same time as they were.
+fn byStart($events col.Vec<sinty.CalendarEvent>) col.Vec<sinty.CalendarEvent> {
+    var sorted = events
+    sorted.Sort(fn(a sinty.CalendarEvent, b sinty.CalendarEvent) i32 { a.StartTime.Compare(b.StartTime) })
+    sorted
+}
+
+/// Builds the list; clear runs when the person asks to drop the search.
+fn NewAgendaView($clear fn() void) AgendaView {
+    const root = sit.NewBox(.Vertical, 0)
+    const key = sinty.WidgetKey(root)
+    agendas.Edit(fn(&all col.Map<agendaState>) void capture(key) { all.Set(key, agendaState { query = "" from = startOfDay(nowLocal()) }) })
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    const list = sinty.NewCalendarAgenda()
+    list.Root.SetMarginStart(24)
+    list.Root.SetMarginTop(12)
+    list.Root.SetMarginEnd(24)
+    list.Root.SetMarginBottom(24)
+    scroll.SetChild(list.Root)
+    root.Append(scroll)
+    const empty = sinty.NewWelcomePage("dev.sinty.calendar", i18n.TrIn("singularity-calendar", "Nothing Planned"), i18n.TrIn("singularity-calendar", "Nothing planned in the next 60 days"))
+    empty.SetSection(true)
+    addEmptyAction(empty, "x-office-calendar", i18n.TrIn("singularity-calendar", "New Event"), i18n.TrIn("singularity-calendar", "No events"), "app.new-event")
+    addEmptyAction(empty, "document-open", i18n.TrIn("singularity-calendar", "Import"), i18n.TrIn("singularity-calendar", "Events from a calendar file"), "app.import")
+    addEmptyAction(empty, "network-workgroup", i18n.TrIn("singularity-calendar", "Subscribe to a Link"), i18n.TrIn("singularity-calendar", "Follow a calendar published online"), "app.subscribe")
+    empty.Root.SetVexpand(true)
+    empty.Root.SetVisible(false)
+    root.Append(empty.Root)
+    const noMatch = sinty.NewStatusPage("system-search", i18n.TrIn("singularity-calendar", "No Events Found"), "")
+    noMatch.Root.SetVexpand(true)
+    noMatch.Root.SetVisible(false)
+    const button = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "Clear Search"))
+    button.SetHalign(.Center)
+    button.AddCssClass("pill")
+    button.AddCssClass("suggested-action")
+    discard button.OnClicked($clear)
+    noMatch.SetChild(.Some(button.AsWidget()))
+    root.Append(noMatch.Root)
+    const gone = text.Copy(key)
+    discard root.OnDestroy(fn() void capture($gone) {
+        agendas.Edit(fn(&all col.Map<agendaState>) void capture(gone) { discard all.Remove(gone) })
+    })
+    AgendaView { Root = root key = key list = list scroll = scroll empty = empty noMatch = noMatch }
+}
+
+fn addEmptyAction(page sinty.WelcomePage, icon String, title String, detail String, command String) void {
+    const root = page.Root
+    const name = text.Copy(command)
+    page.AddAction(icon, title, detail, fn() void capture(root, $name) { discard root.ActivateActionVariant(name, .None) })
+}

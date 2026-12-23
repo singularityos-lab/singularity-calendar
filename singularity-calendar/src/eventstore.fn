@@ -1,0 +1,368 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.services
+import sit.gio as gio
+import std.text
+import texts
+
+/// How much of a series a change touches.
+enum EditScope {
+    This
+    Following
+    All
+}
+
+fn coversAll(scope EditScope) bool {
+    match scope {
+        All: true
+        _: false
+    }
+}
+
+fn coversThis(scope EditScope) bool {
+    match scope {
+        This: true
+        _: false
+    }
+}
+
+/// Finds a calendar that events can be written to.
+fn WritableCalendar(id String) Option<sinty.WritableCalendarProvider> {
+    const provider = sinty.CalendarManagerDefault().GetProvider(id) else { return .None }
+    if !IsEditable(provider) return .None
+    provider.Writable()
+}
+
+/// Tells whether events of a calendar can be changed.
+fn IsEditable(provider sinty.CalendarProvider) bool {
+    if provider.Writable().IsNone() return false
+    match services.AccountCalendarProviderFrom(provider) {
+        Some(online): !online.ReadOnly()
+        None: true
+    }
+}
+
+/// The name of a calendar, followed by its account when it is online.
+fn CalendarLabel(provider sinty.CalendarProvider) String {
+    const online = services.AccountCalendarProviderFrom(provider) else { return provider.Name() }
+    provider.Name() + ", " + online.AccountName()
+}
+
+/// Every calendar that events can be written to.
+fn EditableCalendars() col.Vec<sinty.WritableCalendarProvider> {
+    var result = col.NewVec<sinty.WritableCalendarProvider>()
+    sinty.CalendarManagerDefault().GetWritableProviders().Each(fn(index i32, provider sinty.WritableCalendarProvider) void capture(&result) {
+        discard index
+        if !IsEditable(provider.Provider()) return
+        match provider.Provider().Writable() {
+            Some(found): result.Push($found)
+            None: {}
+        }
+    })
+    result
+}
+
+/// An event with a fresh id and nothing written in it.
+fn BlankEvent(start gio.DateTime, end gio.DateTime, allDay bool) sinty.CalendarEvent {
+    var event = sinty.NewCalendarEvent(start, end)
+    event.Id = gio.UuidStringRandom()
+    event.AllDay = allDay
+    event
+}
+
+/// The type of an event kept for a restart.
+fn EventType() String { "(sssxxsbssasssa(ssss)aisx)" }
+
+fn usecOf(time gio.DateTime) i64 { time.ToUnix() * secondUsec() + i64.From(time.GetMicrosecond()) }
+
+fn occurrenceUsec(event sinty.CalendarEvent) i64 {
+    match copyDate(event.OccurrenceStart) {
+        Some(start): usecOf(start)
+        None: -1
+    }
+}
+
+fn timeOf(usec i64) Option<gio.DateTime> {
+    if usec < 0 return .None
+    .Some(plusSpan(fromUnix(usec / secondUsec()), usec % secondUsec()))
+}
+
+/// Writes an event as a value that EventFromVariant reads.
+fn EventToVariant(event sinty.CalendarEvent) sinty.Variant {
+    var people = sinty.NewVariantBuilder("a(ssss)")
+    event.Attendees.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(&people) {
+        discard index
+        var person = sinty.NewVariantBuilder("(ssss)")
+        person.Add(sinty.VariantText(attendee.Email))
+        person.Add(sinty.VariantText(attendee.Name))
+        person.Add(sinty.VariantText(attendee.Role))
+        person.Add(sinty.VariantText(attendee.Status))
+        people.Add(person.End())
+    })
+    var alarms = sinty.NewVariantBuilder("ai")
+    event.Alarms.Each(fn(index i32, minutes i32) void capture(&alarms) {
+        discard index
+        alarms.Add(sinty.VariantInt32(minutes))
+    })
+    var written = sinty.NewVariantBuilder(EventType())
+    written.Add(sinty.VariantText(event.Id))
+    written.Add(sinty.VariantText(event.Title))
+    written.Add(sinty.VariantText(event.Description))
+    written.Add(sinty.VariantInt64(usecOf(event.StartTime)))
+    written.Add(sinty.VariantInt64(usecOf(event.EndTime)))
+    written.Add(sinty.VariantText(event.Color))
+    written.Add(sinty.VariantBool(event.AllDay))
+    written.Add(sinty.VariantText(event.Location))
+    written.Add(sinty.VariantText(event.Recurrence))
+    written.Add(sinty.VariantStrings(event.Exdates))
+    written.Add(sinty.VariantText(event.Organizer))
+    written.Add(sinty.VariantText(event.OrganizerName))
+    written.Add(people.End())
+    written.Add(alarms.End())
+    written.Add(sinty.VariantText(event.CalendarId))
+    written.Add(sinty.VariantInt64(occurrenceUsec(event)))
+    written.End()
+}
+
+/// Reads an event that EventToVariant wrote.
+fn EventFromVariant(value sinty.Variant) sinty.CalendarEvent {
+    const start = timeOf(value.At(3).Int64()) else { nowLocal() }
+    const end = timeOf(value.At(4).Int64()) else { start.Clone() }
+    var event = sinty.NewCalendarEvent(start, end)
+    event.Id = value.At(0).Text()
+    event.Title = value.At(1).Text()
+    event.Description = value.At(2).Text()
+    event.Color = value.At(5).Text()
+    event.AllDay = value.At(6).Bool()
+    event.Location = value.At(7).Text()
+    event.Recurrence = value.At(8).Text()
+    event.Exdates = value.At(9).Strings()
+    event.Organizer = value.At(10).Text()
+    event.OrganizerName = value.At(11).Text()
+    const people = value.At(12)
+    var index = 0
+    while index < people.Len() {
+        const person = people.At(index)
+        var attendee = sinty.NewCalendarAttendee(person.At(0).Text(), person.At(1).Text(), person.At(3).Text())
+        attendee.Role = person.At(2).Text()
+        event.Attendees.Push($attendee)
+        index += 1
+    }
+    const alarms = value.At(13)
+    index = 0
+    while index < alarms.Len() {
+        event.Alarms.Push(alarms.At(index).Int32())
+        index += 1
+    }
+    event.CalendarId = value.At(14).Text()
+    event.OccurrenceStart = timeOf(value.At(15).Int64())
+    event
+}
+
+/// Adds an event to its calendar.
+fn AddEvent(event sinty.CalendarEvent) void {
+    const provider = WritableCalendar(event.CalendarId) else { return }
+    var stored = event.Clone()
+    stored.OccurrenceStart = .None
+    provider.AddEvent(stored)
+}
+
+fn withoutOccurrence(values texts.List, key String) texts.List {
+    var result = texts.NewList()
+    var index = 0
+    while index < values.Len() {
+        const value = values.At(index)
+        index += 1
+        const same = match gio.NewDateTimeFromIso8601(value, .Some(gio.NewTimeZoneLocal())) {
+            Some(parsed): sinty.RecurrenceOccurrenceKey(parsed) == key
+            None: false
+        }
+        if !same { result.Append($value) }
+    }
+    result
+}
+
+struct cutRule {
+    Rule String
+    Remaining i32
+}
+
+fn truncateRule(rrule String, masterStart gio.DateTime, cut gio.DateTime) cutRule {
+    const parsed = sinty.RecurrenceRuleParse(.Some(text.Copy(rrule))) else { return cutRule { Rule = text.Copy(rrule) Remaining = 0 } }
+    var rule = parsed
+    var remaining = 0
+    if rule.Count > 0 {
+        const before = rule.Occurrences(masterStart, masterStart, cut, .None, 0, 5000).Len()
+        remaining = if rule.Count > before { rule.Count - before } else { 0 }
+        rule.Count = if before > 1 { before } else { 1 }
+    } else {
+        rule.Until = .Some(plusSeconds(cut, -1.0))
+    }
+    cutRule { Rule = rule.ToRrule() Remaining = remaining }
+}
+
+fn saveWhole(
+    original sinty.CalendarEvent, edited sinty.CalendarEvent, master sinty.CalendarEvent,
+    before sinty.WritableCalendarProvider, after sinty.WritableCalendarProvider
+) void {
+    var updated = edited.Clone()
+    updated.Id = text.Copy(master.Id)
+    updated.OccurrenceStart = .None
+    if master.IsRecurring() && original.OccurrenceStart.IsSome() {
+        const shift = edited.StartTime.Difference(original.StartTime)
+        const duration = edited.EndTime.Difference(edited.StartTime)
+        updated.StartTime = plusSpan(master.StartTime, shift)
+        updated.EndTime = plusSpan(updated.StartTime, duration)
+        updated.Exdates = if shift == 0 { sinty.CalendarCopyTexts(master.Exdates) } else { texts.NewList() }
+    }
+    if before.Provider().Id() == after.Provider().Id() {
+        after.UpdateEvent(updated)
+        return
+    }
+    before.DeleteEvent(master.Id)
+    after.AddEvent(updated)
+}
+
+/// Writes an edited event: a new one, one date of a series, the rest of it or all of it.
+fn SaveEvent(original Option<sinty.CalendarEvent>, edited sinty.CalendarEvent, scope EditScope) void {
+    const known = match original {
+        Some(found): found.Clone()
+        None: {
+            AddEvent(edited)
+            return
+        }
+    }
+    const before = WritableCalendar(known.CalendarId) else { return }
+    const after = WritableCalendar(edited.CalendarId) else { return }
+    const master = before.FindEvent(known.Id) else {
+        AddEvent(edited)
+        return
+    }
+    const occurrence = copyDate(known.OccurrenceStart)
+    if !master.IsRecurring() || occurrence.IsNone() || coversAll(scope) {
+        saveWhole(known, edited, master, before, after)
+        return
+    }
+    const at = occurrence else { return }
+    var series = master.Clone()
+    var added = edited.Clone()
+    added.Id = gio.UuidStringRandom()
+    added.OccurrenceStart = .None
+    added.Exdates = texts.NewList()
+    if coversThis(scope) {
+        series.Exdates = sinty.IcsWithString(series.Exdates, iso(at))
+        before.UpdateEvent(series)
+        added.Recurrence = ""
+        after.AddEvent(added)
+        return
+    }
+    const cut = truncateRule(master.Recurrence, master.StartTime, at)
+    series.Recurrence = text.Copy(cut.Rule)
+    series.Exdates = withoutOccurrence(series.Exdates, sinty.RecurrenceOccurrenceKey(at))
+    before.UpdateEvent(series)
+    if cut.Remaining > 0 && added.IsRecurring() && added.Recurrence == master.Recurrence {
+        match sinty.RecurrenceRuleParse(.Some(text.Copy(added.Recurrence))) {
+            Some(rule): {
+                var rest = $rule
+                rest.Count = cut.Remaining
+                added.Recurrence = rest.ToRrule()
+            }
+            None: {}
+        }
+    }
+    after.AddEvent(added)
+}
+
+/// Deletes an event: one date of a series, the rest of it or all of it.
+fn RemoveEvent(event sinty.CalendarEvent, scope EditScope) void {
+    const provider = WritableCalendar(event.CalendarId) else { return }
+    const master = provider.FindEvent(event.Id) else { return }
+    const occurrence = copyDate(event.OccurrenceStart)
+    if !master.IsRecurring() || occurrence.IsNone() || coversAll(scope) {
+        provider.DeleteEvent(master.Id)
+        return
+    }
+    const at = occurrence else { return }
+    var series = master.Clone()
+    if coversThis(scope) {
+        series.Exdates = sinty.IcsWithString(series.Exdates, iso(at))
+        provider.UpdateEvent(series)
+        return
+    }
+    if at.Compare(master.StartTime) <= 0 {
+        provider.DeleteEvent(master.Id)
+        return
+    }
+    const cut = truncateRule(master.Recurrence, master.StartTime, at)
+    series.Recurrence = text.Copy(cut.Rule)
+    provider.UpdateEvent(series)
+}
+
+/// Adds a copy of an event that starts at another time; an empty calendar id keeps its calendar.
+fn CopyEventTo(event sinty.CalendarEvent, start gio.DateTime, calendar String) Option<sinty.CalendarEvent> {
+    const target = if calendar != "" { text.Copy(calendar) } else { text.Copy(event.CalendarId) }
+    if WritableCalendar(target).IsNone() return .None
+    var copy = event.Clone()
+    copy.Id = gio.UuidStringRandom()
+    copy.CalendarId = target
+    copy.StartTime = start.Clone()
+    copy.EndTime = plusSpan(start, event.EndTime.Difference(event.StartTime))
+    copy.OccurrenceStart = .None
+    copy.Recurrence = ""
+    copy.Exdates = texts.NewList()
+    AddEvent(copy)
+    .Some($copy)
+}
+
+/// Moves an event, only the date shown when it repeats.
+fn MoveEvent(event sinty.CalendarEvent, start gio.DateTime) void {
+    var edited = event.Clone()
+    edited.StartTime = start.Clone()
+    edited.EndTime = plusSpan(start, event.EndTime.Difference(event.StartTime))
+    const scope EditScope = if event.OccurrenceStart.IsSome() { .This } else { .All }
+    SaveEvent(.Some(event.Clone()), edited, scope)
+}
+
+/// Keeps the answer a person gave to an invitation.
+fn SetMyStatus(event sinty.CalendarEvent, email String, status String) void {
+    const provider = WritableCalendar(event.CalendarId) else { return }
+    const master = provider.FindEvent(event.Id) else { return }
+    var updated = master.Clone()
+    updated.Attendees = answered(master.Attendees, email, status)
+    provider.UpdateEvent(updated)
+}
+
+/// The people of an event with the answer of one of them replaced.
+fn answered(people col.Vec<sinty.CalendarAttendee>, email String, status String) col.Vec<sinty.CalendarAttendee> {
+    var result = col.NewVec<sinty.CalendarAttendee>()
+    people.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(email, status, &result) {
+        discard index
+        var person = attendee.Clone()
+        if sameEmail(person.Email, email) { person.Status = text.Copy(status) }
+        result.Push($person)
+    })
+    result
+}
+
+fn sameEmail(a String, b String) bool { gio.Utf8Strdown(a) == gio.Utf8Strdown(b) }
+
+fn hasEmail(people col.Vec<sinty.CalendarAttendee>, email String) bool {
+    var found = false
+    people.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(email, &found) {
+        discard index
+        if sameEmail(attendee.Email, email) { found = true }
+    })
+    found
+}
+
+/// The event as it is stored, without the date that was opened; the event itself when it is not found.
+fn StoredEvent(event sinty.CalendarEvent) sinty.CalendarEvent {
+    const provider = WritableCalendar(event.CalendarId) else { return event.Clone() }
+    const master = provider.FindEvent(event.Id) else { return event.Clone() }
+    master
+}
+
+fn untitled(title String) String { if title != "" { text.Copy(title) } else { i18n.TrIn("singularity-calendar", "Untitled Event") } }

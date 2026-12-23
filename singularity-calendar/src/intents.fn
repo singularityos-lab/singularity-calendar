@@ -1,0 +1,422 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.json
+import sit.gio as gio
+import std.parse
+import std.text
+import texts
+
+struct intentProblem {
+    failure sinty.IntentFailure
+    message String
+}
+
+fn failed(failure sinty.IntentFailure, message String) intentProblem { intentProblem { failure = failure message = text.Copy(message) } }
+
+fn wordOf(&arguments json.Members, key String) String {
+    const value = arguments.Take(key) else { return "" }
+    const found = json.TextOf(value) else { return "" }
+    found
+}
+
+fn whenOf(&arguments json.Members, key String) Result<gio.DateTime, intentProblem> {
+    match gio.NewDateTimeFromIso8601(wordOf(&arguments, key), .Some(gio.NewTimeZoneLocal())) {
+        Some(date): .Ok(date)
+        None: .Err(failed(.InvalidArgument, key + " must be an ISO 8601 date and time"))
+    }
+}
+
+fn writeText(&out json.Writer, name String, value String) void {
+    out.SetMemberName(name)
+    out.AddStringValue(value)
+}
+
+fn writeBrief(&out json.Writer, event sinty.CalendarEvent, verified Option<bool>) void {
+    out.BeginObject()
+    writeText(&out, "id", event.Id)
+    writeText(&out, "calendar", event.CalendarId)
+    writeText(&out, "title", event.Title)
+    writeText(&out, "start", iso(event.StartTime))
+    writeText(&out, "end", iso(event.EndTime))
+    out.SetMemberName("all_day")
+    out.AddBooleanValue(event.AllDay)
+    writeText(&out, "location", event.Location)
+    writeText(&out, "description", event.Description)
+    match verified {
+        Some(gone): {
+            out.SetMemberName("verified")
+            out.AddBooleanValue(gone)
+        }
+        None: {}
+    }
+    out.EndObject()
+}
+
+fn briefText(event sinty.CalendarEvent, verified Option<bool>) String {
+    var out = json.NewWriter(false)
+    writeBrief(&out, event, verified)
+    out.Text()
+}
+
+struct gathered {
+    events col.Vec<sinty.CalendarEvent>
+    problem String
+}
+
+fn providerAt(providers col.Vec<sinty.CalendarProvider>, index i32) Option<sinty.CalendarProvider> {
+    var found Option<sinty.CalendarProvider> = .None
+    providers.Visit(index, fn(provider sinty.CalendarProvider) void capture(&found) { found = .Some(provider.Share()) })
+    found
+}
+
+fn calendarAt(calendars col.Vec<sinty.WritableCalendarProvider>, index i32) Option<sinty.WritableCalendarProvider> {
+    var found Option<sinty.WritableCalendarProvider> = .None
+    calendars.Visit(index, fn(calendar sinty.WritableCalendarProvider) void capture(&found) { found = calendar.Provider().Writable() })
+    found
+}
+
+fn gatherEvents(
+    providers col.Vec<sinty.CalendarProvider>,
+    index i32,
+    from gio.DateTime,
+    to gio.DateTime,
+    $found col.Vec<sinty.CalendarEvent>,
+    done sinty.Callback<gathered>
+) void {
+    if index >= providers.Len() {
+        done.Call(gathered { events = $found problem = "" })
+        return
+    }
+    var rest = col.NewVec<sinty.CalendarProvider>()
+    providers.Each(fn(at i32, provider sinty.CalendarProvider) void capture(&rest) {
+        discard at
+        rest.Push(provider.Share())
+    })
+    const answer = done.Clone()
+    const provider = providerAt(providers, index) else { return }
+    const first = from.Clone()
+    const last = to.Clone()
+    provider.GetEvents(from, to, fn($result Result<col.Vec<sinty.CalendarEvent>, String>) void capture($rest, $first, $last, $found, $answer, index) {
+        match $result {
+            Ok(events): {
+                var all = copyEvents(found)
+                events.Each(fn(at i32, event sinty.CalendarEvent) void capture(&all) {
+                    discard at
+                    all.Push(event.Clone())
+                })
+                gatherEvents(rest, index + 1, first, last, $all, answer)
+            }
+            Err(problem): answer.Call(gathered { events = col.NewVec<sinty.CalendarEvent>() problem = text.Copy(problem) })
+        }
+    })
+}
+
+fn copyEvents(events col.Vec<sinty.CalendarEvent>) col.Vec<sinty.CalendarEvent> {
+    var copy = col.NewVec<sinty.CalendarEvent>()
+    events.Each(fn(index i32, event sinty.CalendarEvent) void capture(&copy) {
+        discard index
+        copy.Push(event.Clone())
+    })
+    copy
+}
+
+fn answerEvents(host sinty.AppHost, call sinty.AgentCall, from gio.DateTime, to gio.DateTime, $work fn(col.Vec<sinty.CalendarEvent>) String) void {
+    const waiting = sinty.KeepAgentCall(call)
+    host.Hold()
+    const answer = sinty.NewCallback<gathered>(fn(result gathered) void capture(host, $waiting, $work) {
+        if result.problem == "" { sinty.ReplyIntent(waiting, work(result.events)) } else { sinty.FailIntent(waiting, .Failed, result.problem) }
+        host.Release()
+    })
+    gatherEvents(sinty.CalendarManagerDefault().GetProviders(), 0, from, to, col.NewVec<sinty.CalendarEvent>(), answer)
+}
+
+fn fail(call sinty.AgentCall, problem intentProblem) void { sinty.FailIntent(call, problem.failure, problem.message) }
+
+fn listEvents(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = json.MembersOf(sinty.AgentArguments(call))
+    const from = whenOf(&arguments, "from") else problem {
+        fail(call, problem)
+        return
+    }
+    const to = whenOf(&arguments, "to") else problem {
+        fail(call, problem)
+        return
+    }
+    answerEvents(host, call, from, to, fn(events col.Vec<sinty.CalendarEvent>) String {
+        var out = json.NewWriter(false)
+        out.BeginArray()
+        var index = 0
+        while index < events.Len() {
+            writeBrief(&out, col.At(events, index), .None)
+            index += 1
+        }
+        out.EndArray()
+        out.Text()
+    })
+}
+
+struct foundEvent {
+    event sinty.CalendarEvent
+    calendar String
+}
+
+fn findEvent(&arguments json.Members) Result<foundEvent, intentProblem> {
+    const asked = wordOf(&arguments, "id")
+    const halves = texts.Cut(asked, "@")
+    const id = text.Copy(halves.Before)
+    const calendars = EditableCalendars()
+    var index = 0
+    while index < calendars.Len() {
+        const calendar = calendarAt(calendars, index) else { return .Err(failed(.NotFound, id)) }
+        index += 1
+        const known = calendar.FindEvent(id) else { continue }
+        const provider = calendar.Provider().Id()
+        var found = known.Clone()
+        if found.CalendarId == "" { found.CalendarId = text.Copy(provider) }
+        if !arguments.Has("occurrence") return .Ok(foundEvent { event = found calendar = provider })
+        if !found.IsRecurring() return .Err(failed(.InvalidArgument, "the event does not repeat, leave out occurrence"))
+        const at = whenOf(&arguments, "occurrence") else problem { return .Err($problem) }
+        const duration = found.EndTime.Difference(found.StartTime)
+        found.OccurrenceStart = .Some(at.Clone())
+        found.EndTime = plusSpan(at, duration)
+        found.StartTime = at
+        return .Ok(foundEvent { event = found calendar = provider })
+    }
+    .Err(failed(.NotFound, "no event " + id + " in a calendar that can be written"))
+}
+
+fn addOne(&arguments json.Members) Result<String, intentProblem> {
+    var id = wordOf(&arguments, "calendar")
+    const calendars = EditableCalendars()
+    if id == "" && calendars.Len() > 0 { calendars.Visit(0, fn(calendar sinty.WritableCalendarProvider) void capture(&id) { id = calendar.Provider().Id() }) }
+    if WritableCalendar(id).IsNone() return .Err(failed(.NotFound, "no calendar can be written"))
+    const day = arguments.BoolOr("all_day", false)
+    const start = whenOf(&arguments, "start") else problem { return .Err($problem) }
+    const end = whenOf(&arguments, "end") else problem { return .Err($problem) }
+    var event = BlankEvent(start, end, day)
+    event.CalendarId = id
+    event.Title = wordOf(&arguments, "title")
+    event.Location = wordOf(&arguments, "location")
+    event.Description = wordOf(&arguments, "description")
+    AddEvent(event)
+    .Ok(briefText(event, .None))
+}
+
+fn updateOne(&arguments json.Members) Result<String, intentProblem> {
+    const found = findEvent(&arguments) else problem { return .Err($problem) }
+    const original = found.event.Clone()
+    var edited = original.Clone()
+    if arguments.Has("start") {
+        const start = whenOf(&arguments, "start") else problem { return .Err($problem) }
+        edited.EndTime = plusSpan(start, original.EndTime.Difference(original.StartTime))
+        edited.StartTime = start
+    }
+    if arguments.Has("end") {
+        const end = whenOf(&arguments, "end") else problem { return .Err($problem) }
+        edited.EndTime = end
+    }
+    if edited.EndTime.Compare(edited.StartTime) < 0 return .Err(failed(.InvalidArgument, "the event would end before it starts"))
+    if arguments.Has("all_day") { edited.AllDay = arguments.BoolOr("all_day", false) }
+    if arguments.Has("title") { edited.Title = wordOf(&arguments, "title") }
+    if arguments.Has("location") { edited.Location = wordOf(&arguments, "location") }
+    if arguments.Has("description") { edited.Description = wordOf(&arguments, "description") }
+    if arguments.Has("calendar") {
+        const target = wordOf(&arguments, "calendar")
+        if WritableCalendar(target).IsNone() return .Err(failed(.NotFound, "no calendar " + target + " can be written"))
+        edited.CalendarId = target
+    }
+    const scope EditScope = if original.OccurrenceStart.IsSome() { .This } else { .All }
+    SaveEvent(.Some(original.Clone()), edited, scope)
+    .Ok(briefText(edited, .None))
+}
+
+fn deleteOne(&arguments json.Members) Result<String, intentProblem> {
+    const found = findEvent(&arguments) else problem { return .Err($problem) }
+    const once = found.event.OccurrenceStart.IsSome()
+    const scope EditScope = if once { .This } else { .All }
+    RemoveEvent(found.event, scope)
+    var gone = true
+    match WritableCalendar(found.calendar) {
+        Some(calendar): { gone = once || calendar.FindEvent(found.event.Id).IsNone() }
+        None: {}
+    }
+    .Ok(briefText(found.event, .Some(gone)))
+}
+
+struct clock {
+    hour i32
+    minute i32
+}
+
+fn hoursOf(value String) Result<clock, intentProblem> {
+    const parts = texts.Split(value, 58)
+    if parts.Len() == 2 {
+        const hour = wholeNumber(parts.At(0))
+        const minute = wholeNumber(parts.At(1))
+        if hour >= 0 && hour <= 24 && minute >= 0 && minute <= 59 return .Ok(clock { hour = hour minute = minute })
+    }
+    .Err(failed(.InvalidArgument, "give times as HH:MM, not " + value))
+}
+
+fn wholeNumber(value String) i32 {
+    const number = match parse.I64(value) {
+        Ok(found): found
+        Err(_): -1
+    }
+    match i32.From(number) {
+        Ok(found): found
+        Err(_): -1
+    }
+}
+
+struct slotRules {
+    from gio.DateTime
+    to gio.DateTime
+    minutes i64
+    opens clock
+    closes clock
+    weekends bool
+}
+
+struct slot {
+    start gio.DateTime
+    end gio.DateTime
+}
+
+/// Finds the free time between events, day by day, a hundred slots at most before a day begins.
+fn freeSlots(events col.Vec<sinty.CalendarEvent>, rules slotRules) col.Vec<slot> {
+    var busy = col.NewVec<sinty.CalendarEvent>()
+    events.Each(fn(index i32, event sinty.CalendarEvent) void capture(&busy) {
+        discard index
+        if !event.AllDay { busy.Push(event.Clone()) }
+    })
+    busy.Sort(fn(a sinty.CalendarEvent, b sinty.CalendarEvent) i32 { a.StartTime.Compare(b.StartTime) })
+    var slots = col.NewVec<slot>()
+    const from = rules.from.Clone()
+    const least = rules.minutes * minuteUsec()
+    var day = kept(gio.NewDateTime(from.GetTimezone(), from.GetYear(), from.GetMonth(), from.GetDayOfMonth(), 0, 0, 0.0), from)
+    while day.Compare(rules.to) < 0 && slots.Len() < 100 {
+        if rules.weekends || day.GetDayOfWeek() < 6 {
+            const early = plusMinutes(plusHours(day, rules.opens.hour), rules.opens.minute)
+            const late = plusMinutes(plusHours(day, rules.closes.hour), rules.closes.minute)
+            const closes = if late.Compare(rules.to) > 0 { rules.to.Clone() } else { late }
+            var cursor = if early.Compare(from) < 0 { from.Clone() } else { early }
+            var index = 0
+            while index < busy.Len() {
+                const event = col.At(busy, index)
+                index += 1
+                if event.EndTime.Compare(cursor) <= 0 || event.StartTime.Compare(closes) >= 0 { continue }
+                if event.StartTime.Difference(cursor) >= least { slots.Push(slot { start = cursor.Clone() end = event.StartTime.Clone() }) }
+                cursor = event.EndTime.Clone()
+            }
+            if closes.Difference(cursor) >= least { slots.Push(slot { start = cursor.Clone() end = closes.Clone() }) }
+        }
+        const next = plusDays(day, 1)
+        if next.Compare(day) <= 0 return slots
+        day = next
+    }
+    slots
+}
+
+fn slotsText(slots col.Vec<slot>, minutes i64) String {
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    out.SetMemberName("minutes")
+    out.AddIntValue(minutes)
+    out.SetMemberName("slots")
+    out.BeginArray()
+    var index = 0
+    while index < slots.Len() {
+        slots.Visit(index, fn(free slot) void capture(&out) {
+            out.BeginObject()
+            writeText(&out, "start", iso(free.start))
+            writeText(&out, "end", iso(free.end))
+            out.SetMemberName("minutes")
+            out.AddIntValue(free.end.Difference(free.start) / minuteUsec())
+            out.EndObject()
+        })
+        index += 1
+    }
+    out.EndArray()
+    out.EndObject()
+    out.Text()
+}
+
+fn slotRulesOf(&arguments json.Members) Result<slotRules, intentProblem> {
+    const from = whenOf(&arguments, "from") else problem { return .Err($problem) }
+    const to = whenOf(&arguments, "to") else problem { return .Err($problem) }
+    if to.Compare(from) <= 0 return .Err(failed(.InvalidArgument, "to must come after from"))
+    var minutes i64 = 30
+    if arguments.Has("minutes") {
+        const asked = arguments.Take("minutes") else { return .Err(failed(.InvalidArgument, "minutes must be a number")) }
+        minutes = json.IntOf(asked)
+        if minutes < 5 { minutes = 5 }
+        if minutes > 1440 { minutes = 1440 }
+    }
+    const first = if arguments.Has("day_start") { wordOf(&arguments, "day_start") } else { "09:00" }
+    const last = if arguments.Has("day_end") { wordOf(&arguments, "day_end") } else { "18:00" }
+    const opens = hoursOf(first) else problem { return .Err($problem) }
+    const closes = hoursOf(last) else problem { return .Err($problem) }
+    .Ok(slotRules { from = from to = to minutes = minutes opens = opens closes = closes weekends = arguments.BoolOr("weekends", false) })
+}
+
+fn findSlots(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = json.MembersOf(sinty.AgentArguments(call))
+    const rules = slotRulesOf(&arguments) else problem {
+        fail(call, problem)
+        return
+    }
+    const from = rules.from.Clone()
+    const to = rules.to.Clone()
+    answerEvents(host, call, from, to, fn(events col.Vec<sinty.CalendarEvent>) String capture($rules) { slotsText(freeSlots(events, rules), rules.minutes) })
+}
+
+fn showOne(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = json.MembersOf(sinty.AgentArguments(call))
+    const day = whenOf(&arguments, "date") else problem {
+        fail(call, problem)
+        return
+    }
+    ShowDayAt(host, day.ToUnix())
+    sinty.ReplyIntent(call, "null")
+}
+
+fn answerNow(call sinty.AgentCall, work fn(&json.Members) Result<String, intentProblem>) void {
+    var arguments = json.MembersOf(sinty.AgentArguments(call))
+    match work(&arguments) {
+        Ok(reply): sinty.ReplyIntent(call, reply)
+        Err(problem): fail(call, problem)
+    }
+}
+
+fn eventFields() String {
+    "\"title\":{\"type\":\"string\"},\"start\":{\"type\":\"string\"},\"end\":{\"type\":\"string\"},\"all_day\":{\"type\":\"boolean\"}," +
+        "\"location\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"calendar\":{\"type\":\"string\"}}"
+}
+
+/// Adds what other programs can ask Calendar to do.
+fn InstallIntents(host sinty.AppHost) void {
+    host.AddIntent("calendar_list", "List the events between two ISO 8601 dates.",
+        "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"from\",\"to\"]}",
+        .Read, fn(call sinty.AgentCall) void capture(host) { listEvents(host, call) })
+    host.AddIntent("calendar_add", "Add an event to the first calendar that can be written, or to the one named.",
+        "{\"type\":\"object\",\"properties\":{" + eventFields() + ",\"required\":[\"title\",\"start\",\"end\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { answerNow(call, addOne) })
+    host.AddIntent("calendar_update",
+        "Change an event by id: title, start, end, all_day, location, description or calendar (moves it). Moving start alone keeps the length. For one date of a repeating event give occurrence (its start); otherwise the whole series changes.",
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"occurrence\":{\"type\":\"string\"}," + eventFields() + ",\"required\":[\"id\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { answerNow(call, updateOne) })
+    host.AddIntent("calendar_delete",
+        "Delete an event by id. For one date of a repeating event give occurrence (its start); otherwise the whole series goes.",
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"occurrence\":{\"type\":\"string\"}},\"required\":[\"id\"]}",
+        .Irreversible, fn(call sinty.AgentCall) void { answerNow(call, deleteOne) })
+    host.AddIntent("calendar_free_slots",
+        "Find free time between two ISO 8601 dates, within working hours (day_start and day_end as HH:MM, default 09:00 to 18:00, weekdays unless weekends is true), at least minutes long (default 30). All-day events do not block time.",
+        "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"day_start\":{\"type\":\"string\"},\"day_end\":{\"type\":\"string\"},\"weekends\":{\"type\":\"boolean\"}},\"required\":[\"from\",\"to\"]}",
+        .Read, fn(call sinty.AgentCall) void capture(host) { findSlots(host, call) })
+    host.AddIntent("calendar_show_day", "Show a day in the window.",
+        "{\"type\":\"object\",\"properties\":{\"date\":{\"type\":\"string\"}},\"required\":[\"date\"]}",
+        .Read, fn(call sinty.AgentCall) void capture(host) { showOne(host, call) })
+}

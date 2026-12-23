@@ -1,0 +1,141 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit.gio as gio
+import std.bytes
+import std.collections
+import std.text
+import texts
+
+/// The folder that holds the files attached to invitations.
+fn OutboxDirectory() String { gio.XdgUserCacheDir() + "/singularity-calendar/outbox" }
+
+fn safeName(title String) String {
+    var name = ""
+    var count = 0
+    var at u64 = 0
+    while at < text.ByteLen(title) && count < 40 {
+        const rune = texts.RuneAt(title, at)
+        const code = match u32.From(rune.Code) {
+            Ok(value): value
+            Err(_): 0
+        }
+        name += if gio.UnicharIsAlnum(code) { texts.Slice(title, at, at + rune.Width) } else { "-" }
+        at += rune.Width
+        count += 1
+    }
+    if name == "" return "event"
+    name
+}
+
+/// Writes the calendar file of an invitation and returns its path.
+fn WriteIcs(event sinty.CalendarEvent, method String, email String, status String) Result<String, String> {
+    discard gio.MkdirWithParents(OutboxDirectory(), 448)
+    const path = OutboxDirectory() + "/" + safeName(event.Title) + "-" + gio.Utf8Strdown(method) + ".ics"
+    var written = ""
+    if method == "REPLY" {
+        written = sinty.IcsReply(event, email, status)
+    } else {
+        var copy = event.Clone()
+        copy.OccurrenceStart = .None
+        copy.Alarms = col.NewVec<i32>()
+        written = icsOf(copy, method)
+    }
+    match gio.FileSetContents(path, bytes.FromText(written)) {
+        Ok: .Ok(path)
+        Err(problem): .Err(text.Copy(problem.Message))
+    }
+}
+
+fn icsOf(event sinty.CalendarEvent, method String) String {
+    var list = col.NewVec<sinty.CalendarEvent>()
+    list.Push(event.Clone())
+    sinty.IcsSerialize(list, method)
+}
+
+/// The text of the message that carries an invitation.
+fn EventSummary(event sinty.CalendarEvent) String {
+    var out = event.Title + "\n" + sinty.CalendarTimeRange(event) + " " + written(event.StartTime, "%A %-d %B %Y") + "\n"
+    const rule = repeatsAs(event)
+    if rule != "" { out += rule + "\n" }
+    if event.Location != "" { out += event.Location + "\n" }
+    if event.Description != "" { out += "\n" + event.Description + "\n" }
+    out
+}
+
+fn repeatsAs(event sinty.CalendarEvent) String {
+    if !event.IsRecurring() return ""
+    const rule = sinty.RecurrenceRuleParse(.Some(text.Copy(event.Recurrence))) else { return "" }
+    rule.Describe(event.StartTime)
+}
+
+/// Opens the mail program with a message ready to send.
+fn ComposeMail(recipients texts.List, subject String, body String, attachment String) bool {
+    const tool = gio.FindProgramInPath("xdg-email")
+    if tool != "" {
+        var command = collections.NewQueue<String>()
+        command.Enqueue(text.Copy(tool))
+        command.Enqueue("--utf8")
+        command.Enqueue("--subject")
+        command.Enqueue(text.Copy(subject))
+        command.Enqueue("--body")
+        command.Enqueue(text.Copy(body))
+        command.Enqueue("--attach")
+        command.Enqueue(text.Copy(attachment))
+        var index = 0
+        while index < recipients.Len() {
+            command.Enqueue(recipients.At(index))
+            index += 1
+        }
+        match sinty.SpawnWatched($command, fn(code i32) void { discard code }) {
+            Ok(process): {
+                discard process
+                return true
+            }
+            Err(problem): gio.Warning("singularity-calendar", "Failed to open the mail composer: " + problem)
+        }
+    }
+    const uri = "mailto:" + gio.UriEscapeString(texts.Join(recipients, ","), "@", false) + "?subject=" +
+        gio.UriEscapeString(subject, "", false) + "&body=" +
+        gio.UriEscapeString(body + "\n" + i18n.Fill1(i18n.TrIn("singularity-calendar", "Invitation saved to %s"), attachment), "", false)
+    match gio.AppInfoLaunchDefaultForUri(uri, gio.NewAppLaunchContext()) {
+        Ok: true
+        Err(problem): {
+            gio.Warning("singularity-calendar", "Failed to open mail: " + problem.Message)
+            false
+        }
+    }
+}
+
+/// Writes to everyone invited to an event, or tells them that it is cancelled.
+fn SendInvites(event sinty.CalendarEvent, cancel bool) bool {
+    if event.Attendees.Len() == 0 return false
+    var recipients = texts.NewList()
+    event.Attendees.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(&recipients) {
+        discard index
+        recipients.Append(text.Copy(attendee.Email))
+    })
+    const path = WriteIcs(event, if cancel { "CANCEL" } else { "REQUEST" }, "", "") else problem {
+        gio.Warning("singularity-calendar", "Failed to write invitation: " + problem)
+        return false
+    }
+    const subject = i18n.Fill1(if cancel { i18n.TrIn("singularity-calendar", "Cancelled: %s") } else { i18n.TrIn("singularity-calendar", "Invitation: %s") }, event.Title)
+    ComposeMail(recipients, subject, EventSummary(event), path)
+}
+
+/// Answers the organizer of an event.
+fn SendReply(event sinty.CalendarEvent, email String, status String) bool {
+    if event.Organizer == "" return false
+    const path = WriteIcs(event, "REPLY", email, status) else problem {
+        gio.Warning("singularity-calendar", "Failed to write reply: " + problem)
+        return false
+    }
+    var verb = i18n.TrIn("singularity-calendar", "Tentative")
+    if status == "ACCEPTED" { verb = i18n.TrIn("singularity-calendar", "Accepted") }
+    if status == "DECLINED" { verb = i18n.TrIn("singularity-calendar", "Declined") }
+    var recipients = texts.NewList()
+    recipients.Append(text.Copy(event.Organizer))
+    ComposeMail(recipients, verb + ": " + event.Title, EventSummary(event), path)
+}

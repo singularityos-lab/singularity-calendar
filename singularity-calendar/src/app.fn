@@ -1,0 +1,263 @@
+package main
+
+import sinty
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn appId() String { "dev.sinty.calendar" }
+
+@threadlocal
+var calendarSettings Option<gio.Settings> = .None
+
+fn openSettings() gio.Settings {
+    var known Option<gio.Settings> = .None
+    calendarSettings.Edit(fn(&kept Option<gio.Settings>) void capture(&known) {
+        if kept.IsNone() { kept = sinty.AppSettings(appId()) }
+        match kept {
+            Some(found): { known = .Some(found) }
+            None: {}
+        }
+    })
+    const settings = known else { panic("the settings of Calendar are not installed") }
+    settings
+}
+
+/// The Calendar application.
+struct CalendarApp implements sinty.AppState<CalendarApp> {
+    host sinty.AppHost
+    pendingNew bool
+
+    fn Startup(&self, host sinty.AppHost) void {
+        sinty.LoadCss(calendarCss())
+        RegisterCalendars()
+        InstallIntents(host)
+        ExportObjects(host)
+        const settings = openSettings()
+        host.Application.SetMenubar(calendarMenu())
+        addCommands(host)
+        host.Application.Native.AddAction(sinty.SettingToggleAction(settings, "show-weekends"))
+        addShortcuts(host.Application)
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        if arguments.Contains("--new-event") {
+            self.pendingNew = true
+            return .Some(sinty.NewStartupRequest(.Activate, texts.NewList(), ""))
+        }
+        sinty.CommandLineRequest(arguments, directory)
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<CalendarApp> {
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<CalendarApp>("calendar-1")
+        if sinty.IsOpenRequest(request) {
+            const files = request.Files()
+            return sinty.SingleTaskPlan<CalendarApp>("calendar-1", "open-file", .Shell, fn(&app CalendarApp, context sinty.StartupContext) Result<void, sinty.StartupError> capture($files) {
+                openFiles(app.host, files)
+                context.SetWindow(.Some(EnsureWindow(app.host).App.Window))
+                .Ok
+            })
+        }
+        sinty.SingleTaskPlan<CalendarApp>("calendar-1", "window", .Shell, fn(&app CalendarApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+            app.showWindow()
+            context.SetWindow(.Some(EnsureWindow(app.host).App.Window))
+            .Ok
+        })
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        if sinty.IsOpenRequest(request) {
+            openFiles(self.host, request.Files())
+            return
+        }
+        self.showWindow()
+    }
+
+    fn showWindow(&self) void {
+        const window = EnsureWindow(self.host)
+        if !self.pendingNew {
+            window.App.Present()
+            return
+        }
+        self.pendingNew = false
+        window.WhenShown(fn(shown CalendarWindow) void { shown.NewEvent() })
+    }
+
+    fn HasSearch(self) bool { true }
+
+    fn Search(&self, call sinty.SearchCall) void { AnswerSearch(self.host, call) }
+
+    fn SaveModel(&self) sinty.Variant { emptyDict() }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard model
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        if WindowOf(window).IsSome() return "calendar"
+        if EditorOf(window).IsSome() return "editor"
+        ""
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        match EditorOf(window) {
+            Some(editor): { return editor.SaveMigration() }
+            None: {}
+        }
+        match WindowOf(window) {
+            Some(found): found.SaveMigration()
+            None: emptyDict()
+        }
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind == "editor" return .Some(EnsureWindow(self.host).RestoreEditor(data).Dialog.Window)
+        if kind != "calendar" return .None
+        const window = EnsureWindow(self.host)
+        window.RestoreMigration(data)
+        .Some(window.App.Window)
+    }
+}
+
+/// Finds the window of Calendar, or builds it.
+fn EnsureWindow(host sinty.AppHost) CalendarWindow {
+    var found Option<CalendarWindow> = .None
+    sinty.ApplicationWindows(host.Application.Native).Each(fn(index i32, window sit.Window) void capture(&found) {
+        discard index
+        match WindowOf(window) {
+            Some(known): { found = .Some($known) }
+            None: {}
+        }
+    })
+    const window = found else { NewCalendarWindow(host, openSettings()) }
+    window
+}
+
+fn openFiles(host sinty.AppHost, files texts.List) void {
+    var index = 0
+    while index < files.Len() {
+        const path = gio.FileUriPath(files.At(index)) else { files.At(index) }
+        OpenCalendarFile(host, path)
+        index += 1
+    }
+}
+
+/// Reads a calendar file once the window is on screen.
+fn OpenCalendarFile(host sinty.AppHost, path String) void {
+    const file = text.Copy(path)
+    EnsureWindow(host).WhenShown(fn(window CalendarWindow) void capture($file) { window.OpenIcs(file) })
+}
+
+/// Opens the form for a new event at a time given in seconds.
+fn ShowNewEvent(host sinty.AppHost, when i64, timed bool, title String) void {
+    const name = text.Copy(title)
+    EnsureWindow(host).WhenShown(fn(window CalendarWindow) void capture($name, when, timed) { window.NewEventAt(fromUnix(when), timed, name) })
+}
+
+/// Shows the day a time given in seconds falls on.
+fn ShowDayAt(host sinty.AppHost, day i64) void {
+    EnsureWindow(host).WhenShown(fn(window CalendarWindow) void capture(day) { window.ShowDay(fromUnix(day)) })
+}
+
+/// Goes to an event and opens its card.
+fn ShowEventAt(host sinty.AppHost, calendar String, id String, start i64) void {
+    const source = text.Copy(calendar)
+    const event = text.Copy(id)
+    EnsureWindow(host).WhenShown(fn(window CalendarWindow) void capture($source, $event, start) { window.RevealEvent(source, event, start) })
+}
+
+/// Shows what matches a search.
+fn ShowSearch(host sinty.AppHost, query String) void {
+    const wanted = text.Copy(query)
+    EnsureWindow(host).WhenShown(fn(window CalendarWindow) void capture($wanted) { window.SearchFor(wanted) })
+}
+
+fn addCommands(host sinty.AppHost) void {
+    discard host.AddCommand("new-event", fn() void capture(host) { EnsureWindow(host).WhenShown(fn(window CalendarWindow) void { window.NewEvent() }) })
+    discard host.AddCommand("new-calendar", fn() void capture(host) { EnsureWindow(host).NewCalendar() })
+    discard host.AddCommand("subscribe", fn() void capture(host) { EnsureWindow(host).Subscribe() })
+    discard host.AddCommand("import", fn() void capture(host) { EnsureWindow(host).ChooseImport("") })
+    discard host.AddCommand("sync", fn() void capture(host) { EnsureWindow(host).SyncNow() })
+    discard host.AddCommand("today", fn() void capture(host) { EnsureWindow(host).GoToday() })
+    discard host.AddCommand("search", fn() void capture(host) { EnsureWindow(host).StartSearch() })
+    discard host.AddCommand("previous", fn() void capture(host) { EnsureWindow(host).GoPrevious() })
+    discard host.AddCommand("next", fn() void capture(host) { EnsureWindow(host).GoNext() })
+    discard host.AddCommand("settings", fn() void { if !sinty.OpenAppSettings(appId()) { gio.Warning("singularity-calendar", "Failed to open settings") } })
+    discard host.AddValueCommand("open-event", "s", fn(name sinty.Variant) void capture(host) { OpenEventRef(host, name.Text()) })
+    discard host.AddValueCommand("new-event-at", "(xbs)", fn(asked sinty.Variant) void capture(host) {
+        ShowNewEvent(host, asked.At(0).Int64(), asked.At(1).Bool(), asked.At(2).Text())
+    })
+    discard host.AddValueCommand("show-day", "x", fn(day sinty.Variant) void capture(host) { ShowDayAt(host, day.Int64()) })
+    discard host.AddValueCommand("find", "s", fn(query sinty.Variant) void capture(host) { ShowSearch(host, query.Text()) })
+    discard host.AddValueCommand("view", "s", fn(name sinty.Variant) void capture(host) { EnsureWindow(host).ShowView(name.Text()) })
+}
+
+fn addShortcuts(application sinty.Application) void {
+    application.SetAccels("app.new-event", ["<Control>n"])
+    application.SetAccels("app.search", ["<Control>f"])
+    application.SetAccels("app.today", ["<Control>t"])
+    application.SetAccels("app.previous", ["<Alt>Left", "Page_Up"])
+    application.SetAccels("app.next", ["<Alt>Right", "Page_Down"])
+    application.SetAccels("app.view::month", ["<Control>1"])
+    application.SetAccels("app.view::week", ["<Control>2"])
+    application.SetAccels("app.view::day", ["<Control>3"])
+    application.SetAccels("app.view::list", ["<Control>4"])
+    application.SetAccels("app.quit", ["<Control>q"])
+    application.SetAccels("app.settings", ["<Control>comma"])
+    application.SetAccels("win.close", ["<Control>w"])
+    application.SetAccels("win.toggle-sidebar", ["F9"])
+}
+
+fn calendarMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "New Event"), "app.new-event"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "New Calendar…"), "app.new-calendar"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Subscribe to Calendar…"), "app.subscribe")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Import…"), "app.import"), sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Sync Now"), "app.sync")]))
+    file.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Close Window"), "win.close"), sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Quit"), "app.quit")]))
+    menu.AppendSubmenu(.Some(i18n.TrIn("singularity-calendar", "File")), file)
+    const changes = sit.NewMenu()
+    changes.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Copy Event"), "win.copy-event"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Paste Event"), "win.paste-event")
+    ]))
+    changes.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Find"), "app.search")]))
+    changes.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Settings"), "app.settings")]))
+    menu.AppendSubmenu(.Some(i18n.TrIn("singularity-calendar", "Edit")), changes)
+    const shown = sit.NewMenu()
+    shown.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Month"), "app.view::month"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Week"), "app.view::week"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Day"), "app.view::day"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "List"), "app.view::list")
+    ]))
+    shown.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Show Weekends"), "app.show-weekends"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Toggle Sidebar"), "win.toggle-sidebar")
+    ]))
+    menu.AppendSubmenu(.Some(i18n.TrIn("singularity-calendar", "View")), shown)
+    menu.AppendSubmenu(.Some(i18n.TrIn("singularity-calendar", "Go")), sinty.MenuOf([
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Today"), "app.today"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Previous"), "app.previous"),
+        sinty.NewMenuLine(i18n.TrIn("singularity-calendar", "Next"), "app.next")
+    ]))
+    menu
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-calendar", i18n.ProgramLocaleDirectory())
+    sinty.RunApp<CalendarApp>(appId(), "singularity-calendar", i18n.TrIn("singularity-calendar", "Calendar"), true, args, fn(host sinty.AppHost) CalendarApp {
+        CalendarApp { host = host pendingNew = false }
+    })
+}
+
+fn emptyDict() sinty.Variant {
+    var data = sinty.NewVariantBuilder("a{sv}")
+    data.End()
+}

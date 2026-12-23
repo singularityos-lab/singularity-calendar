@@ -1,0 +1,288 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.services
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.text
+import texts
+
+/// Takes a menu out of its parent once it has closed.
+fn UnparentWhenClosed(popover sit.Popover) void {
+    discard popover.OnClosed(fn() void capture(popover) {
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(popover) {
+            popover.Unparent()
+            false
+        })
+    })
+}
+
+fn sameText(a Option<sinty.CalendarEvent>, b sinty.CalendarEvent) bool {
+    const before = copyEvent(a) else { return false }
+    before.StartTime.Compare(b.StartTime) == 0 && before.EndTime.Compare(b.EndTime) == 0 && before.Title == b.Title &&
+        before.Location == b.Location && before.Recurrence == b.Recurrence && before.Attendees.Len() == b.Attendees.Len()
+}
+
+fn idOf(event Option<sinty.CalendarEvent>) String {
+    match event {
+        Some(found): text.Copy(found.Id)
+        None: ""
+    }
+}
+
+fn writeIcsFile(path String, event sinty.CalendarEvent) Result<void, String> {
+    var whole = event.Clone()
+    whole.OccurrenceStart = .None
+    match gio.FileSetContents(path, bytes.FromText(icsOf(whole, ""))) {
+        Ok: .Ok
+        Err(problem): .Err(text.Copy(problem.Message))
+    }
+}
+
+fn fileTitle(event sinty.CalendarEvent) String { if event.Title != "" { text.Copy(event.Title) } else { "event" } }
+
+methods CalendarWindow {
+    fn editorSaved(self, original Option<sinty.CalendarEvent>, edited sinty.CalendarEvent) void {
+        var repeats = false
+        match original {
+            Some(event): { repeats = event.OccurrenceStart.IsSome() && event.IsRecurring() }
+            None: {}
+        }
+        if !repeats {
+            SaveEvent(original, edited, .All)
+            self.maybeInvite(original, edited)
+            return
+        }
+        const window = self.Handle()
+        const before = copyEvent(original)
+        const after = edited.Clone()
+        self.askScope(i18n.TrIn("singularity-calendar", "Save Recurring Event"), i18n.TrIn("singularity-calendar", "Change only this event or the whole series?"),
+            fn(scope EditScope) void capture($window, $before, $after) {
+                SaveEvent(before, after, scope)
+                window.maybeInvite(before, after)
+            })
+    }
+
+    fn organizedByMe(self, event sinty.CalendarEvent) bool {
+        event.Organizer == "" || sameEmail(event.Organizer, self.settings.GetString("owner-email"))
+    }
+
+    fn maybeInvite(self, original Option<sinty.CalendarEvent>, edited sinty.CalendarEvent) void {
+        const people = edited.Attendees.Len()
+        if people == 0 || !self.organizedByMe(edited) || sameText(original, edited) return
+        const dialog = sinty.NewConfirmDialog(self.App.Window,
+            if original.IsNone() { i18n.TrIn("singularity-calendar", "Send Invitations?") } else { i18n.TrIn("singularity-calendar", "Send Updates?") }, "mail-send-symbolic",
+            counted(i18n.TrNIn("singularity-calendar", "Email the event to %d person so they can add it to their calendar and reply.", "Emails the event to %d people.", people), people),
+            i18n.TrIn("singularity-calendar", "Send"), .Suggested)
+        const event = edited.Clone()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($event) {
+            match answer {
+                Primary: { discard SendInvites(event, false) }
+                _: {}
+            }
+        })
+        dialog.Present()
+    }
+
+    fn askScope(self, title String, body String, $callback fn(EditScope) void) void {
+        const dialog = sinty.NewConfirmDialog(self.App.Window, title, "media-playlist-repeat-symbolic", body, i18n.TrIn("singularity-calendar", "All Events"), .Suggested)
+        dialog.SetSecondary(i18n.TrIn("singularity-calendar", "This Event"), .Default)
+        const answered = sinty.NewCallback<EditScope>($callback)
+        const following = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "This and Following Events"))
+        following.AddCssClass("flat")
+        following.SetHalign(.Center)
+        const later = answered.Clone()
+        discard following.OnClicked(fn() void capture(dialog, $later) {
+            dialog.CloseDialog()
+            later.Call(.Following)
+        })
+        dialog.CustomArea().Append(following)
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($answered) {
+            match answer {
+                Primary: answered.Call(.All)
+                Secondary: answered.Call(.This)
+                Cancel: {}
+            }
+        })
+        dialog.Present()
+    }
+
+    fn deleteEvent(self, event sinty.CalendarEvent) void {
+        const gone = event.Clone()
+        if event.OccurrenceStart.IsSome() && event.IsRecurring() {
+            self.askScope(i18n.TrIn("singularity-calendar", "Delete Recurring Event"), i18n.TrIn("singularity-calendar", "Delete only this event, or more of the series?"),
+                fn(scope EditScope) void capture($gone) { RemoveEvent(gone, scope) })
+            return
+        }
+        const dialog = sinty.NewConfirmDialog(self.App.Window, i18n.TrIn("singularity-calendar", "Delete Event?"), "user-trash-symbolic",
+            i18n.Fill1(i18n.TrIn("singularity-calendar", "Deletes \"%s\"."), event.Title), i18n.TrIn("singularity-calendar", "Delete"), .Destructive)
+        if event.Attendees.Len() > 0 && self.organizedByMe(event) { dialog.SetSecondary(i18n.TrIn("singularity-calendar", "Delete and Notify"), .Destructive) }
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($gone) {
+            match answer {
+                Primary: RemoveEvent(gone, .All)
+                Secondary: {
+                    discard SendInvites(gone, true)
+                    RemoveEvent(gone, .All)
+                }
+                Cancel: {}
+            }
+        })
+        dialog.Present()
+    }
+
+    fn focused(self) Option<sinty.CalendarEvent> {
+        var found Option<sinty.CalendarEvent> = .None
+        self.change(fn(&state windowState) void capture(&found) { found = copyEvent(state.focused) })
+        found
+    }
+
+    fn copyFocused(self) void {
+        const event = self.focused() else { return }
+        self.copyEvent(event)
+    }
+
+    fn copyEvent(self, event sinty.CalendarEvent) void {
+        self.change(fn(&state windowState) void capture(event) { state.copied = .Some(event.Clone()) })
+        self.views.GetClipboard().SetText(icsOf(event, ""))
+        self.toast(i18n.TrIn("singularity-calendar", "Event copied. Select a day and press Ctrl+V."))
+    }
+
+    fn pasteEvent(self) void {
+        const window = self.Handle()
+        self.views.GetClipboard().ReadTextAsync(.None, fn(source sit.Clipboard, $result sit.ClipboardReadResult) void capture($window) {
+            const content = match source.ReadTextFinish($result) {
+                Ok(found): found
+                Err(_): ""
+            }
+            if window.App.Window.IsAlive() { window.pasteText(content) }
+        })
+    }
+
+    fn pasteText(self, content String) void {
+        var source Option<sinty.CalendarEvent> = .None
+        self.change(fn(&state windowState) void capture(&source) { source = copyEvent(state.copied) })
+        if text.Contains(content, "BEGIN:VEVENT") {
+            const document = sinty.IcsParse(content)
+            if document.Events.Len() > 0 {
+                const first = col.At(document.Events, 0)
+                if idOf(source) != first.Id { source = .Some($first) }
+            }
+        }
+        const event = copyEvent(source) else {
+            self.toast(i18n.TrIn("singularity-calendar", "Nothing to paste. Copy an event first."))
+            return
+        }
+        const day = startOfDay(self.date())
+        const time = inLocal(event.StartTime)
+        const start = if event.AllDay { day } else { plusMinutes(plusHours(day, time.GetHour()), time.GetMinute()) }
+        const target = if WritableCalendar(event.CalendarId).IsSome() { text.Copy(event.CalendarId) } else { self.defaultCalendar() }
+        const copy = CopyEventTo(event, start, target) else { return }
+        self.toast(i18n.Fill2(i18n.TrIn("singularity-calendar", "Pasted \"%s\" on %s"), copy.Title, written(start, "%-d %B")))
+    }
+
+    fn openDetails(self, event sinty.CalendarEvent, source sit.WidgetRef, place Option<sit.Rectangle>) void {
+        if event.CalendarId == "local-dev.sinty.tasks" && text.StartsWith(event.Id, "task-") && sinty.CapabilityAvailable(sinty.ContractTasks()) {
+            openTaskMenu(texts.Slice(event.Id, 5, text.ByteLen(event.Id)), source, place)
+            return
+        }
+        self.change(fn(&state windowState) void capture(event) { state.focused = .Some(event.Clone()) })
+        self.App.EnableCommand("copy-event", true)
+        const details = NewEventDetails(self.Handle(), event, source)
+        details.SetParent(source)
+        UnparentWhenClosed(details)
+        if place.IsSome() { details.SetPointingTo(place) }
+        details.Popup()
+    }
+
+    fn duplicateEvent(self, event sinty.CalendarEvent) void {
+        var copy = event.Clone()
+        copy.Id = gio.UuidStringRandom()
+        copy.OccurrenceStart = .None
+        copy.Recurrence = ""
+        copy.Exdates = texts.NewList()
+        copy.Title = i18n.Fill1(i18n.TrIn("singularity-calendar", "%s (copy)"), event.Title)
+        self.openEditor(.None, copy)
+    }
+
+    fn editEvent(self, event sinty.CalendarEvent) void {
+        var draft = event.Clone()
+        if event.OccurrenceStart.IsSome() {
+            const master = StoredEvent(event)
+            draft.Recurrence = text.Copy(master.Recurrence)
+            draft.Exdates = sinty.CalendarCopyTexts(master.Exdates)
+        }
+        self.openEditor(.Some(event.Clone()), draft)
+    }
+
+    fn respond(self, event sinty.CalendarEvent, status String) void {
+        var email = self.settings.GetString("owner-email")
+        if email == "" && event.Attendees.Len() == 1 {
+            const only = col.At(event.Attendees, 0)
+            email = text.Copy(only.Email)
+        }
+        if email == "" return
+        SetMyStatus(event, email, status)
+        discard SendReply(event, email, status)
+    }
+
+    fn exportEvent(self, event sinty.CalendarEvent) void {
+        const target = StoredEvent(event)
+        const dialog = sit.NewFileDialog()
+        dialog.SetTitle(i18n.TrIn("singularity-calendar", "Export Event"))
+        dialog.SetInitialName(fileTitle(target) + ".ics")
+        dialog.SaveAsync(.Some(self.App.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($target) {
+            const path = asked.SaveFinish($result) else { return }
+            match writeIcsFile(path, target) {
+                Ok: {}
+                Err(problem): gio.Warning("singularity-calendar", problem)
+            }
+        })
+    }
+
+    fn shareEvent(self, event sinty.CalendarEvent) void {
+        const target = StoredEvent(event)
+        const directory = gio.XdgUserCacheDir() + "/singularity/calendar-share"
+        discard gio.MkdirWithParents(directory, 448)
+        const path = directory + "/" + texts.Replace(fileTitle(target), "/", "-") + ".ics"
+        match writeIcsFile(path, target) {
+            Ok: {}
+            Err(problem): {
+                gio.Warning("singularity-calendar", "Calendar: share failed: " + problem)
+                return
+            }
+        }
+        var files = texts.NewList()
+        files.Append($path)
+        discard services.ShareFiles(self.App.Window, files)
+    }
+
+    fn sendEvent(self, event sinty.CalendarEvent, anchor sit.WidgetRef) void {
+        const target = StoredEvent(event)
+        var whole = target.Clone()
+        whole.OccurrenceStart = .None
+        const body = target.Title + "\n" + written(inLocal(target.StartTime), "%x %H:%M")
+        const app = self.App
+        services.CollabSendTo(anchor, "Event", target.Title, icsOf(whole, ""), body, fn(person services.CollabPerson) void capture(app) {
+            app.AddToast(sinty.NewToast(i18n.Fill1(i18n.TrIn("singularity-calendar", "Sent to %s"), person.Name)))
+        })
+    }
+}
+
+fn openTaskMenu(id String, source sit.WidgetRef, place Option<sit.Rectangle>) void {
+    const menu = sinty.NewContextMenu(source)
+    if place.IsSome() { menu.Popover.SetPointingTo(place) }
+    const done = text.Copy(id)
+    menu.AddItem(i18n.TrIn("singularity-calendar", "Mark Done"), "object-select-symbolic", fn() void capture($done) {
+        sinty.CallCapabilityAndForget(sinty.ContractTasks(), "SetCompleted", sinty.VariantTuple2(sinty.VariantText(done), sinty.VariantBool(true)))
+    })
+    const shown = text.Copy(id)
+    menu.AddItem(i18n.TrIn("singularity-calendar", "Open in Tasks"), "document-open-symbolic", fn() void capture($shown) {
+        sinty.CallCapabilityAndForget(sinty.ContractTasks(), "ShowTask", sinty.VariantTuple1(sinty.VariantText(shown)))
+    })
+    UnparentWhenClosed(menu.Popover)
+    menu.Popup()
+}

@@ -1,0 +1,166 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit.gio as gio
+import std.format
+import std.parse
+import std.text
+import texts
+
+fn tasksCalendar() String { "local-dev.sinty.tasks" }
+
+@threadlocal
+var foundEvents col.Map<sinty.CalendarEvent> = col.NewMap<sinty.CalendarEvent>()
+
+/// The name of a search result: the calendar, the event and the date it starts on.
+fn EventRef(event sinty.CalendarEvent) String { event.CalendarId + "\t" + event.Id + "\t" + format.I64(event.StartTime.ToUnix()) }
+
+fn dayNumber(date gio.DateTime) i64 {
+    const local = inLocal(date)
+    const day = kept(gio.NewDateTimeUtc(local.GetYear(), local.GetMonth(), local.GetDayOfMonth(), 0, 0, 0.0), local)
+    day.ToUnix() / 86400
+}
+
+/// Says when an event is, in the words of today.
+fn DescribeWhen(event sinty.CalendarEvent, now gio.DateTime) String {
+    const start = inLocal(event.StartTime)
+    const distance = dayNumber(start) - dayNumber(now)
+    var day = written(start, if start.GetYear() == now.GetYear() { i18n.TrIn("singularity-calendar", "%a %-d %B") } else { i18n.TrIn("singularity-calendar", "%a %-d %B %Y") })
+    if distance == 0 { day = i18n.TrIn("singularity-calendar", "Today") }
+    if distance == 1 { day = i18n.TrIn("singularity-calendar", "Tomorrow") }
+    if distance == -1 { day = i18n.TrIn("singularity-calendar", "Yesterday") }
+    if event.AllDay return i18n.Fill1(i18n.TrIn("singularity-calendar", "%s, all day"), day)
+    day + ", " + written(start, "%H:%M")
+}
+
+/// Puts what is still to come first, then the past from the latest, twenty at most.
+fn RankEvents(matches col.Vec<sinty.CalendarEvent>, now gio.DateTime) col.Vec<sinty.CalendarEvent> {
+    var ahead = col.NewVec<sinty.CalendarEvent>()
+    var past = col.NewVec<sinty.CalendarEvent>()
+    matches.Each(fn(index i32, event sinty.CalendarEvent) void capture(now, &ahead, &past) {
+        discard index
+        if event.CalendarId == tasksCalendar() return
+        if event.EndTime.Compare(now) >= 0 { ahead.Push(event.Clone()) } else { past.Insert(0, event.Clone()) }
+    })
+    past.Each(fn(index i32, event sinty.CalendarEvent) void capture(&ahead) {
+        discard index
+        ahead.Push(event.Clone())
+    })
+    var known = col.NewMap<bool>()
+    var ranked = col.NewVec<sinty.CalendarEvent>()
+    ahead.Each(fn(index i32, event sinty.CalendarEvent) void capture(&known, &ranked) {
+        discard index
+        const name = EventRef(event)
+        if ranked.Len() >= 20 || known.Has(name) return
+        known.Set(name, true)
+        ranked.Push(event.Clone())
+    })
+    ranked
+}
+
+/// Answers one call of the desktop search.
+fn AnswerSearch(host sinty.AppHost, call sinty.SearchCall) void {
+    const method = text.Copy(call.Method)
+    if method == "GetInitialResultSet" || method == "GetSubsearchResultSet" {
+        searchEvents(call)
+        return
+    }
+    if method == "GetResultMetas" {
+        replyMetas(call)
+        return
+    }
+    if method == "ActivateResult" { OpenEventRef(host, call.Id) }
+    if method == "LaunchSearch" { ShowSearch(host, texts.Join(call.Terms, " ")) }
+    sinty.ReplySearchDone(call)
+}
+
+fn searchEvents(call sinty.SearchCall) void {
+    const query = texts.Trim(texts.Join(call.Terms, " "))
+    if runeCount(query) < 2 {
+        sinty.ReplySearchResults(call, texts.NewList())
+        return
+    }
+    RegisterCalendars()
+    const today = startOfDay(nowLocal())
+    const waiting = sinty.KeepSearchCall(call)
+    sinty.CalendarManagerDefault().Search(query, plusDays(today, -90), plusDays(today, 366),
+        fn($matches col.Vec<sinty.CalendarEvent>) void capture($waiting) { replyMatches(waiting, matches) })
+}
+
+fn replyMatches(call sinty.SearchCall, matches col.Vec<sinty.CalendarEvent>) void {
+    var ids = texts.NewList()
+    const ranked = RankEvents(matches, nowLocal())
+    foundEvents.Edit(fn(&found col.Map<sinty.CalendarEvent>) void capture(ranked, &ids) {
+        found.Clear()
+        ranked.Each(fn(index i32, event sinty.CalendarEvent) void capture(&found, &ids) {
+            discard index
+            const name = EventRef(event)
+            found.Set(name, event.Clone())
+            ids.Append($name)
+        })
+    })
+    sinty.ReplySearchResults(call, ids)
+}
+
+fn eventColor(event sinty.CalendarEvent) String {
+    if event.Color != "" return text.Copy(event.Color)
+    const provider = sinty.CalendarManagerDefault().GetProvider(event.CalendarId) else { return "" }
+    provider.Color()
+}
+
+fn replyMetas(call sinty.SearchCall) void {
+    var metas = sinty.NewSearchMetas()
+    const now = nowLocal()
+    var rank = 0
+    var index = 0
+    while index < call.Ids.Len() {
+        const id = call.Ids.At(index)
+        index += 1
+        var found Option<sinty.CalendarEvent> = .None
+        foundEvents.Edit(fn(&all col.Map<sinty.CalendarEvent>) void capture(id, &found) {
+            discard all.Visit(id, fn(event sinty.CalendarEvent) void capture(&found) { found = .Some(event.Clone()) })
+        })
+        const event = found else { continue }
+        const when = DescribeWhen(event, now)
+        var details = sinty.NewSearchMetaDetails()
+        details.PreviewColor = eventColor(event)
+        var actions = sinty.NewSearchActions()
+        metas.AddDetailed(
+            sinty.SearchMeta {
+                Id = id
+                Name = untitled(event.Title)
+                Description = if event.Location != "" { when + ", " + event.Location } else { when }
+                Icon = "dev.sinty.calendar"
+                Score = f64.From(100 - rank)
+            },
+            $details,
+            &actions
+        )
+        rank += 1
+    }
+    sinty.ReplySearchMetas(call, &metas)
+}
+
+/// Opens the event a name made by EventRef stands for.
+fn OpenEventRef(host sinty.AppHost, name String) void {
+    const parts = texts.Split(name, 9)
+    if parts.Len() != 3 return
+    const start = match parse.I64(parts.At(2)) {
+        Ok(found): found
+        Err(_): 0
+    }
+    ShowEventAt(host, parts.At(0), parts.At(1), start)
+}
+
+fn runeCount(value String) i32 {
+    var count = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const rune = texts.RuneAt(value, at)
+        at += rune.Width
+        count += 1
+    }
+    count
+}

@@ -1,0 +1,622 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn reminders() col.Vec<i32> {
+    var list = col.NewVec<i32>()
+    for minutes in [-1, 0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080] { list.Push(minutes) }
+    list
+}
+
+fn reminderLabel(minutes i32) String {
+    if minutes < 0 return i18n.TrIn("singularity-calendar", "None")
+    if minutes == 0 return i18n.TrIn("singularity-calendar", "At time of event")
+    if minutes < 60 return counted(i18n.TrNIn("singularity-calendar", "%d minute before", "%d minutes before", minutes), minutes)
+    if minutes < 1440 return counted(i18n.TrNIn("singularity-calendar", "%d hour before", "%d hours before", minutes / 60), minutes / 60)
+    if minutes < 10080 return counted(i18n.TrNIn("singularity-calendar", "%d day before", "%d days before", minutes / 1440), minutes / 1440)
+    i18n.TrIn("singularity-calendar", "1 week before")
+}
+
+/// The words for the answer of a person.
+fn StatusLabel(status String) String {
+    if status == "ACCEPTED" return i18n.TrIn("singularity-calendar", "Going")
+    if status == "DECLINED" return i18n.TrIn("singularity-calendar", "Not going")
+    if status == "TENTATIVE" return i18n.TrIn("singularity-calendar", "Maybe")
+    if status == "DELEGATED" return i18n.TrIn("singularity-calendar", "Delegated")
+    i18n.TrIn("singularity-calendar", "Awaiting reply")
+}
+
+/// The icon for the answer of a person.
+fn StatusIcon(status String) String {
+    if status == "ACCEPTED" return "emblem-ok-symbolic"
+    if status == "DECLINED" return "window-close-symbolic"
+    if status == "TENTATIVE" return "dialog-question-symbolic"
+    "mail-unread-symbolic"
+}
+
+/// Tells whether an address looks like an email address.
+fn ValidEmail(email String) bool {
+    const at = text.Find(email, "@") else { return false }
+    if at == 0 || text.Contains(email, " ") return false
+    const parts = texts.Split(email, 46)
+    if parts.Len() < 2 return false
+    text.ByteLen(email) - text.ByteLen(parts.At(parts.Len() - 1)) - 1 > at + 1
+}
+
+struct writtenPeople {
+    people col.Vec<sinty.CalendarAttendee>
+    bad bool
+}
+
+/// Reads the people written in a field, separated by commas or semicolons, as addresses or Name <address>.
+fn ReadPeople(source String) writtenPeople {
+    var people = col.NewVec<sinty.CalendarAttendee>()
+    var bad = false
+    const parts = texts.Split(texts.Replace(source, ";", ","), 44)
+    var index = 0
+    while index < parts.Len() {
+        const item = texts.Trim(parts.At(index))
+        index += 1
+        if item == "" { continue }
+        var name = ""
+        var email = text.Copy(item)
+        const start = positionOf(item, "<")
+        const close = positionOf(item, ">")
+        if start >= 0 && close > start {
+            const from = offsetOf(start)
+            const until = offsetOf(close)
+            name = texts.Replace(texts.Trim(texts.Slice(item, 0, from)), "\"", "")
+            email = texts.Trim(texts.Slice(item, from + 1, until))
+        }
+        if !ValidEmail(email) {
+            bad = true
+            continue
+        }
+        people.Push(sinty.NewCalendarAttendee(email, name, "NEEDS-ACTION"))
+    }
+    writtenPeople { people = people bad = bad }
+}
+
+fn positionOf(value String, part String) i64 {
+    const found = text.Find(value, part) else { return -1 }
+    match i64.From(found) {
+        Ok(at): at
+        Err(_): -1
+    }
+}
+
+fn offsetOf(position i64) u64 {
+    match u64.From(position) {
+        Ok(found): found
+        Err(_): 0
+    }
+}
+
+struct editorState {
+    editor Option<EventEditor>
+    original Option<sinty.CalendarEvent>
+    draft sinty.CalendarEvent
+    calendars texts.List
+    attendees col.Vec<sinty.CalendarAttendee>
+    duration i64
+}
+
+@threadlocal
+var editors col.Map<editorState> = col.NewMap<editorState>()
+
+/// The form that writes or changes an event.
+struct EventEditor {
+    Dialog sinty.AppDialog
+    key String
+    owner CalendarWindow
+    title sit.Entry
+    location sit.Entry
+    calendar sinty.ChoiceButton
+    allDay sit.Switch
+    startDate DateButton
+    endDate DateButton
+    startTime TimeDrop
+    endTime TimeDrop
+    recurrence RecurrenceEditor
+    reminder sinty.ChoiceButton
+    notes sit.TextView
+    people sinty.PreferencesGroup
+    invite sit.Entry
+    problem sit.Label
+
+    /// Returns a second handle of the same form.
+    fn Handle(self) EventEditor {
+        EventEditor {
+            Dialog = self.Dialog key = text.Copy(self.key) owner = self.owner.Handle() title = self.title location = self.location
+            calendar = self.calendar allDay = self.allDay startDate = self.startDate.handle() endDate = self.endDate.handle()
+            startTime = self.startTime.handle() endTime = self.endTime.handle() recurrence = self.recurrence.handle()
+            reminder = self.reminder notes = self.notes people = self.people invite = self.invite problem = self.problem
+        }
+    }
+
+    fn change(self, change fn(&editorState) void) void {
+        const key = text.Copy(self.key)
+        editors.Edit(fn(&all col.Map<editorState>) void capture(key, change) { discard all.Edit(key, change) })
+    }
+
+    fn original(self) Option<sinty.CalendarEvent> {
+        var found Option<sinty.CalendarEvent> = .None
+        self.change(fn(&state editorState) void capture(&found) { found = copyEvent(state.original) })
+        found
+    }
+
+    fn draft(self) sinty.CalendarEvent {
+        var found Option<sinty.CalendarEvent> = .None
+        self.change(fn(&state editorState) void capture(&found) { found = .Some(state.draft.Clone()) })
+        const event = found else { BlankEvent(nowLocal(), nowLocal(), false) }
+        event
+    }
+
+    fn attendees(self) col.Vec<sinty.CalendarAttendee> {
+        var found = col.NewVec<sinty.CalendarAttendee>()
+        self.change(fn(&state editorState) void capture(&found) { found = copyPeople(state.attendees) })
+        found
+    }
+
+    fn duration(self) i64 {
+        var found i64 = 0
+        self.change(fn(&state editorState) void capture(&found) { found = state.duration })
+        found
+    }
+
+    fn calendars(self) texts.List {
+        var found = texts.NewList()
+        self.change(fn(&state editorState) void capture(&found) { found = sinty.CalendarCopyTexts(state.calendars) })
+        found
+    }
+
+    fn syncAllDay(self) void {
+        const allDay = self.allDay.GetActive()
+        self.startTime.Root.SetVisible(!allDay)
+        self.endTime.Root.SetVisible(!allDay)
+    }
+
+    fn compose(self, date DateButton, time TimeDrop) gio.DateTime {
+        if self.allDay.GetActive() return startOfDay(date.Date())
+        const parts = texts.Split(time.Time(), 58)
+        if parts.Len() < 2 return startOfDay(date.Date())
+        localTime(date.Date(), numberOf(parts.At(0)), numberOf(parts.At(1)), 0.0)
+    }
+
+    fn startChanged(self) void {
+        const start = self.compose(self.startDate, self.startTime)
+        const end = plusSpan(start, self.duration())
+        self.endDate.SetDate(end)
+        self.endTime.SetTime(written(end, "%H:%M"))
+        self.recurrence.SetStart(start)
+    }
+
+    fn rememberDuration(self) void {
+        const start = self.compose(self.startDate, self.startTime)
+        const end = self.compose(self.endDate, self.endTime)
+        if end.Compare(start) <= 0 return
+        const duration = end.Difference(start)
+        self.change(fn(&state editorState) void capture(duration) { state.duration = duration })
+    }
+
+    fn addPeople(self) void {
+        const source = texts.Trim(self.invite.GetText())
+        if source == "" return
+        const found = ReadPeople(source)
+        self.change(fn(&state editorState) void capture(found) {
+            found.people.Each(fn(index i32, person sinty.CalendarAttendee) void capture(&state) {
+                discard index
+                if !hasEmail(state.attendees, person.Email) { state.attendees.Push(person.Clone()) }
+            })
+        })
+        self.invite.SetText(if found.bad { source } else { "" })
+        if found.bad { self.showProblem(i18n.TrIn("singularity-calendar", "Some email addresses are invalid.")) }
+        self.rebuildPeople()
+    }
+
+    fn rebuildPeople(self) void {
+        self.people.Clear()
+        const attendees = self.attendees()
+        const draft = self.draft()
+        const organizer = if draft.Organizer != "" { text.Copy(draft.Organizer) } else { self.owner.settings.GetString("owner-email") }
+        var hint = i18n.TrIn("singularity-calendar", "Set your email in Calendar settings to organize invitations.")
+        if organizer != "" { hint = i18n.Fill1(i18n.TrIn("singularity-calendar", "Organized by %s"), organizer) }
+        if attendees.Len() == 0 { hint = i18n.TrIn("singularity-calendar", "Invite people and send them the event by email.") }
+        self.people.SetDescription(hint)
+        const editor = self.Handle()
+        attendees.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(editor) {
+            discard index
+            editor.addPerson(attendee)
+        })
+    }
+
+    fn addPerson(self, attendee sinty.CalendarAttendee) void {
+        const row = sinty.NewActionRow(attendee.DisplayName(), if attendee.Name != "" { text.Copy(attendee.Email) } else { "" })
+        row.SetIconName(StatusIcon(attendee.Status))
+        row.Row.SetTooltipText(StatusLabel(attendee.Status))
+        const optional = sit.NewToggleButtonWithLabel(i18n.TrIn("singularity-calendar", "Optional"))
+        optional.AddCssClass("flat")
+        optional.SetActive(attendee.Role == "OPT-PARTICIPANT")
+        optional.SetValign(.Center)
+        const toggled = self.Handle()
+        const email = text.Copy(attendee.Email)
+        discard optional.OnToggled(fn() void capture($toggled, $email, optional) { toggled.setRole(email, optional.GetActive()) })
+        row.AddSuffix(optional)
+        const remove = sit.NewButtonFromIconName("user-trash-symbolic")
+        remove.AddCssClass("flat")
+        remove.SetValign(.Center)
+        remove.SetTooltipText(i18n.TrIn("singularity-calendar", "Remove"))
+        const removed = self.Handle()
+        const gone = text.Copy(attendee.Email)
+        discard remove.OnClicked(fn() void capture($removed, $gone) { removed.removePerson(gone) })
+        row.AddSuffix(remove)
+        self.people.AddRow(row.Row)
+    }
+
+    fn setRole(self, email String, optional bool) void {
+        const people = self.attendees()
+        var changed = col.NewVec<sinty.CalendarAttendee>()
+        people.Each(fn(index i32, person sinty.CalendarAttendee) void capture(email, optional, &changed) {
+            discard index
+            var copy = person.Clone()
+            if text.Equal(copy.Email, email) { copy.Role = if optional { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" } }
+            changed.Push($copy)
+        })
+        self.setAttendees(changed)
+    }
+
+    fn removePerson(self, email String) void {
+        const people = self.attendees()
+        var rest = col.NewVec<sinty.CalendarAttendee>()
+        people.Each(fn(index i32, person sinty.CalendarAttendee) void capture(email, &rest) {
+            discard index
+            if !text.Equal(person.Email, email) { rest.Push(person.Clone()) }
+        })
+        self.setAttendees(rest)
+        self.rebuildPeople()
+    }
+
+    fn setAttendees(self, people col.Vec<sinty.CalendarAttendee>) void {
+        self.change(fn(&state editorState) void capture(people) { state.attendees = copyPeople(people) })
+    }
+
+    fn showProblem(self, problem String) void {
+        self.problem.SetLabel(problem)
+        self.problem.SetVisible(true)
+    }
+
+    fn notesText(self) String { sit.TextBufferText(self.notes.GetBuffer()) }
+
+    /// The event as the form shows it.
+    fn Snapshot(self) sinty.CalendarEvent {
+        const draft = self.draft()
+        var edited = draft.Clone()
+        edited.Title = self.title.GetText()
+        edited.Location = self.location.GetText()
+        edited.Description = self.notesText()
+        edited.AllDay = self.allDay.GetActive()
+        edited.StartTime = self.compose(self.startDate, self.startTime)
+        const end = self.compose(self.endDate, self.endTime)
+        edited.EndTime = if edited.AllDay { plusDays(end, 1) } else { end }
+        const calendars = self.calendars()
+        if calendars.Len() > 0 { edited.CalendarId = calendars.At(clampIndex(self.calendar.Selected(), calendars.Len())) }
+        edited.Recurrence = self.recurrence.Rrule()
+        const choices = reminders()
+        const reminder = numberAt(choices, clampIndex(self.reminder.Selected(), choices.Len()))
+        var alarms = col.NewVec<i32>()
+        if reminder >= 0 { alarms.Push(reminder) }
+        draft.Alarms.Each(fn(index i32, minutes i32) void capture(&alarms) { if index > 0 { alarms.Push(minutes) } })
+        edited.Alarms = $alarms
+        edited.Attendees = self.attendees()
+        edited
+    }
+
+    /// Keeps the form for a restart.
+    fn SaveMigration(self) sinty.Variant {
+        var data = sinty.NewVariantBuilder("a{sv}")
+        match self.original() {
+            Some(event): data.AddEntry("original", EventToVariant(event))
+            None: {}
+        }
+        data.AddEntry("draft", EventToVariant(self.Snapshot()))
+        data.AddEntry("duration", sinty.VariantInt64(self.duration()))
+        data.AddEntry("error", sinty.VariantText(if self.problem.GetVisible() { self.problem.GetLabel() } else { "" }))
+        data.End()
+    }
+
+    /// Puts back what SaveMigration kept beside the event.
+    fn RestoreMigration(self, data sinty.Variant) void {
+        match data.Lookup("duration") {
+            Some(span): {
+                if span.Is("x") {
+                    const duration = span.Int64()
+                    self.change(fn(&state editorState) void capture(duration) { state.duration = duration })
+                }
+            }
+            None: {}
+        }
+        const problem = data.LookupText("error", "")
+        if problem != "" { self.showProblem(problem) }
+    }
+
+    fn save(self) void {
+        const start = self.compose(self.startDate, self.startTime)
+        const last = self.compose(self.endDate, self.endTime)
+        const end = if self.allDay.GetActive() { plusDays(last, 1) } else { last }
+        if end.Compare(start) <= 0 {
+            self.showProblem(i18n.TrIn("singularity-calendar", "The event must end after it starts."))
+            return
+        }
+        if self.calendars().Len() == 0 {
+            self.showProblem(i18n.TrIn("singularity-calendar", "No calendar to save this event to. Add one in Settings."))
+            return
+        }
+        if texts.Trim(self.invite.GetText()) != "" { self.addPeople() }
+        var edited = self.Snapshot()
+        edited.Title = untitled(texts.Trim(self.title.GetText()))
+        edited.Location = texts.Trim(self.location.GetText())
+        edited.Description = texts.Trim(self.notesText())
+        if edited.Attendees.Len() > 0 && edited.Organizer == "" {
+            edited.Organizer = self.owner.settings.GetString("owner-email")
+            edited.OrganizerName = self.owner.settings.GetString("owner-name")
+        }
+        if edited.Attendees.Len() == 0 {
+            edited.Organizer = ""
+            edited.OrganizerName = ""
+        }
+        const original = self.original()
+        const owner = self.owner.Handle()
+        self.Dialog.CloseDialog()
+        owner.editorSaved(original, edited)
+    }
+}
+
+fn numberAt(list col.Vec<i32>, index i32) i32 {
+    var found = 0
+    list.Visit(index, fn(value i32) void capture(&found) { found = value })
+    found
+}
+
+fn clampIndex(selected u32, count i32) i32 {
+    const index = match i32.From(selected) {
+        Ok(found): found
+        Err(_): count - 1
+    }
+    if index >= count { count - 1 } else { index }
+}
+
+fn copyEvent(event Option<sinty.CalendarEvent>) Option<sinty.CalendarEvent> {
+    match event {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyPeople(people col.Vec<sinty.CalendarAttendee>) col.Vec<sinty.CalendarAttendee> {
+    var copy = col.NewVec<sinty.CalendarAttendee>()
+    people.Each(fn(index i32, person sinty.CalendarAttendee) void capture(&copy) {
+        discard index
+        copy.Push(person.Clone())
+    })
+    copy
+}
+
+/// Finds the event form behind a native window.
+fn EditorOf(window sit.Window) Option<EventEditor> { editorByKey(sinty.WidgetKey(window)) }
+
+fn copyEditor(editor Option<EventEditor>) Option<EventEditor> {
+    match editor {
+        Some(found): .Some(found.Handle())
+        None: .None
+    }
+}
+
+fn editorByKey(key String) Option<EventEditor> {
+    var found Option<EventEditor> = .None
+    editors.Edit(fn(&all col.Map<editorState>) void capture(key, &found) {
+        discard all.Visit(key, fn(state editorState) void capture(&found) {
+            found = copyEditor(state.editor)
+        })
+    })
+    found
+}
+
+fn withEditor(key String, use fn(EventEditor) void) void {
+    const editor = editorByKey(key) else { return }
+    use(editor)
+}
+
+fn labeled(name String, widget sit.Widget) sit.Box {
+    const row = sit.NewBox(.Horizontal, 12)
+    const label = spreadLabel(name)
+    label.SetValign(.Center)
+    row.Append(label)
+    widget.AsWidget().SetValign(.Center)
+    row.Append(widget)
+    row
+}
+
+fn pair(first sit.Widget, second sit.Widget) sit.Box {
+    const box = sit.NewBox(.Horizontal, 6)
+    box.Append(first)
+    box.Append(second)
+    box
+}
+
+/// Opens nothing yet: builds the form for a draft, or for an event that exists.
+fn NewEventEditor(owner CalendarWindow, original Option<sinty.CalendarEvent>, draft sinty.CalendarEvent) EventEditor {
+    const existing = original.IsSome()
+    const dialog = sinty.NewAppDialog(owner.App.Window, if existing { i18n.TrIn("singularity-calendar", "Edit Event") } else { i18n.TrIn("singularity-calendar", "New Event") }, 460, true)
+    dialog.Window.SetDefaultSize(460, 720)
+    const key = sinty.WidgetKey(dialog.Window)
+    const body = sit.NewBox(.Vertical, 14)
+    body.SetMarginTop(8)
+    body.SetMarginBottom(12)
+    body.SetMarginStart(18)
+    body.SetMarginEnd(18)
+    const title = sit.NewEntry()
+    title.SetPlaceholderText(i18n.TrIn("singularity-calendar", "Event Name"))
+    title.SetText(draft.Title)
+    title.AddCssClass("title-3")
+    body.Append(title)
+    const location = sit.NewEntry()
+    location.SetPlaceholderText(i18n.TrIn("singularity-calendar", "Location or Video Call Link"))
+    location.SetText(draft.Location)
+    location.SetIconFromIconName(.Primary, "mark-location-symbolic")
+    body.Append(location)
+    var names = texts.NewList()
+    var ids = texts.NewList()
+    var selected u32 = 0
+    EditableCalendars().Each(fn(index i32, calendar sinty.WritableCalendarProvider) void capture(draft, &names, &ids, &selected) {
+        const provider = calendar.Provider()
+        names.Append(CalendarLabel(provider))
+        ids.Append(provider.Id())
+        if text.Equal(provider.Id(), draft.CalendarId) { selected = position(index) }
+    })
+    const calendar = sinty.NewChoiceButtonFromStrings(names)
+    calendar.SetSelected(selected)
+    body.Append(labeled(i18n.TrIn("singularity-calendar", "Calendar"), calendar.Button))
+    const allDay = sit.NewSwitch()
+    allDay.SetActive(draft.AllDay)
+    body.Append(labeled(i18n.TrIn("singularity-calendar", "All Day"), allDay))
+    const started = editorCall(key, fn(editor EventEditor) void { editor.startChanged() })
+    const startDate = NewDateButton(draft.StartTime, $started)
+    const startedAt = editorCall(key, fn(editor EventEditor) void { editor.startChanged() })
+    const startTime = NewTimeDrop(written(draft.StartTime, "%H:%M"), $startedAt)
+    const dayEnd = if draft.AllDay { plusDays(draft.EndTime, -1) } else { draft.EndTime.Clone() }
+    const shownEnd = if dayEnd.Compare(draft.StartTime) < 0 { draft.StartTime.Clone() } else { dayEnd }
+    const ended = editorCall(key, fn(editor EventEditor) void { editor.rememberDuration() })
+    const endDate = NewDateButton(shownEnd, $ended)
+    const endedAt = editorCall(key, fn(editor EventEditor) void { editor.rememberDuration() })
+    const endTime = NewTimeDrop(written(draft.EndTime, "%H:%M"), $endedAt)
+    body.Append(labeled(i18n.TrIn("singularity-calendar", "Starts"), pair(startDate.Root, startTime.Root)))
+    body.Append(labeled(i18n.TrIn("singularity-calendar", "Ends"), pair(endDate.Root, endTime.Root)))
+    const recurrence = NewRecurrenceEditor(draft.StartTime, draft.Recurrence)
+    body.Append(recurrence.Root)
+    const reminder = reminderChoice(draft)
+    body.Append(labeled(i18n.TrIn("singularity-calendar", "Reminder"), reminder.Button))
+    const people = sinty.NewPreferencesGroup(i18n.TrIn("singularity-calendar", "People"))
+    body.Append(people.Root)
+    const invite = sit.NewEntry()
+    invite.SetHexpand(true)
+    invite.SetPlaceholderText(i18n.TrIn("singularity-calendar", "Add people by email"))
+    invite.SetInputPurpose(.Email)
+    discard invite.OnActivate(editorCall(key, fn(editor EventEditor) void { editor.addPeople() }))
+    const add = sit.NewButtonFromIconName("list-add-symbolic")
+    add.SetTooltipText(i18n.TrIn("singularity-calendar", "Invite"))
+    discard add.OnClicked(editorCall(key, fn(editor EventEditor) void { editor.addPeople() }))
+    body.Append(pair(invite, add))
+    const notesLabel = sit.NewLabel(i18n.TrIn("singularity-calendar", "Notes"))
+    notesLabel.SetXalign(0.0)
+    notesLabel.AddCssClass("heading")
+    body.Append(notesLabel)
+    const notes = notesView(draft.Description)
+    const frame = sit.NewFrame("")
+    frame.SetChild(notes)
+    frame.SetSizeRequest(-1, 90)
+    body.Append(frame)
+    const problem = sit.NewLabel("")
+    problem.AddCssClass("error")
+    problem.SetVisible(false)
+    problem.SetWrap(true)
+    body.Append(problem)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    scroll.SetPropagateNaturalHeight(true)
+    scroll.SetMaxContentHeight(620)
+    scroll.SetChild(body)
+    dialog.Content.Append(scroll)
+    dialog.Content.Append(editorActions(dialog, key, existing))
+    const editor = EventEditor {
+        Dialog = dialog key = text.Copy(key) owner = owner.Handle() title = title location = location calendar = calendar allDay = allDay
+        startDate = startDate endDate = endDate startTime = startTime endTime = endTime recurrence = recurrence reminder = reminder
+        notes = notes people = people invite = invite problem = problem
+    }
+    keepEditor(editor, original, draft, ids)
+    discard title.OnActivate(editorCall(key, fn(editor EventEditor) void { editor.save() }))
+    discard allDay.OnActive(editorCall(key, fn(editor EventEditor) void { editor.syncAllDay() }))
+    editor.rebuildPeople()
+    editor.syncAllDay()
+    discard title.GrabFocus()
+    editor
+}
+
+fn editorCall(key String, $use fn(EventEditor) void) fn() void {
+    const name = text.Copy(key)
+    fn() void capture($name, $use) { withEditor(name, use) }
+}
+
+fn keepEditor(editor EventEditor, original Option<sinty.CalendarEvent>, draft sinty.CalendarEvent, calendars texts.List) void {
+    const key = text.Copy(editor.key)
+    editors.Edit(fn(&all col.Map<editorState>) void capture(key, editor, original, draft, calendars) {
+        all.Set(key, editorState {
+            editor = .Some(editor.Handle()) original = copyEvent(original) draft = draft.Clone() calendars = sinty.CalendarCopyTexts(calendars)
+            attendees = copyPeople(draft.Attendees) duration = draft.EndTime.Difference(draft.StartTime)
+        })
+    })
+    discard editor.Dialog.Window.OnDestroy(fn() void capture($key) {
+        editors.Edit(fn(&all col.Map<editorState>) void capture(key) { discard all.Remove(key) })
+    })
+}
+
+fn reminderChoice(draft sinty.CalendarEvent) sinty.ChoiceButton {
+    const current = if draft.Alarms.Len() > 0 { numberAt(draft.Alarms, 0) } else { -1 }
+    var names = texts.NewList()
+    var chosen u32 = 0
+    reminders().Each(fn(index i32, minutes i32) void capture(current, &names, &chosen) {
+        names.Append(reminderLabel(minutes))
+        if minutes == current { chosen = position(index) }
+    })
+    const choice = sinty.NewChoiceButtonFromStrings(names)
+    choice.SetSelected(chosen)
+    choice
+}
+
+fn notesView(written String) sit.TextView {
+    const notes = sit.NewTextView()
+    notes.SetWrapMode(.WordChar)
+    notes.GetBuffer().SetText(written, -1)
+    notes.SetTopMargin(6)
+    notes.SetBottomMargin(6)
+    notes.SetLeftMargin(8)
+    notes.SetRightMargin(8)
+    notes
+}
+
+fn editorActions(dialog sinty.AppDialog, key String, existing bool) sit.Box {
+    const actions = sit.NewBox(.Horizontal, 8)
+    actions.SetMarginTop(8)
+    actions.SetMarginBottom(14)
+    actions.SetMarginStart(18)
+    actions.SetMarginEnd(18)
+    if existing {
+        const remove = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "Delete"))
+        remove.AddCssClass("destructive-action")
+        discard remove.OnClicked(editorCall(key, fn(editor EventEditor) void {
+            const event = editor.original() else { return }
+            const owner = editor.owner.Handle()
+            editor.Dialog.CloseDialog()
+            owner.deleteEvent(event)
+        }))
+        actions.Append(remove)
+    }
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    actions.Append(spacer)
+    const cancel = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "Cancel"))
+    discard cancel.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    dialog.SetCancelButton(cancel)
+    const save = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "Save"))
+    save.AddCssClass("suggested-action")
+    discard save.OnClicked(editorCall(key, fn(editor EventEditor) void { editor.save() }))
+    actions.Append(cancel)
+    actions.Append(save)
+    actions
+}

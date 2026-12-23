@@ -1,0 +1,555 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.format
+import std.parse
+import std.text
+import texts
+
+/// A button that shows a date and opens a calendar to change it.
+struct DateButton {
+    Root sit.Box
+    calendar sit.Calendar
+    button sit.MenuButton
+    key String
+
+    fn handle(self) DateButton { DateButton { Root = self.Root calendar = self.calendar button = self.button key = text.Copy(self.key) } }
+
+    /// The date picked.
+    fn Date(self) gio.DateTime {
+        var found Option<gio.DateTime> = .None
+        const key = text.Copy(self.key)
+        dateButtons.Edit(fn(&all col.Map<dateState>) void capture(key, &found) {
+            discard all.Visit(key, fn(state dateState) void capture(&found) { found = .Some(state.date.Clone()) })
+        })
+        const date = found else { nowLocal() }
+        date
+    }
+
+    fn keep(self, date gio.DateTime) void {
+        const key = text.Copy(self.key)
+        dateButtons.Edit(fn(&all col.Map<dateState>) void capture(key, date) {
+            discard all.Edit(key, fn(&state dateState) void capture(date) { state.date = date.Clone() })
+        })
+        self.button.SetLabel(written(date, "%a %-d %b %Y"))
+    }
+
+    /// Shows another date.
+    fn SetDate(self, date gio.DateTime) void {
+        self.quietly(true)
+        self.keep(date)
+        self.calendar.SelectDay(date.GetYear(), date.GetMonth(), date.GetDayOfMonth())
+        self.quietly(false)
+    }
+
+    fn quietly(self, quiet bool) void {
+        const key = text.Copy(self.key)
+        dateButtons.Edit(fn(&all col.Map<dateState>) void capture(key, quiet) {
+            discard all.Edit(key, fn(&state dateState) void capture(quiet) { state.quiet = quiet })
+        })
+    }
+
+    fn isQuiet(self) bool {
+        var quiet = false
+        const key = text.Copy(self.key)
+        dateButtons.Edit(fn(&all col.Map<dateState>) void capture(key, &quiet) {
+            discard all.Visit(key, fn(state dateState) void capture(&quiet) { quiet = state.quiet })
+        })
+        quiet
+    }
+}
+
+struct dateState {
+    date gio.DateTime
+    quiet bool
+}
+
+@threadlocal
+var dateButtons col.Map<dateState> = col.NewMap<dateState>()
+
+/// Builds a date button; changed runs when the person picks a day.
+fn NewDateButton(initial gio.DateTime, $changed fn() void) DateButton {
+    const root = sit.NewBox(.Horizontal, 0)
+    root.SetValign(.Center)
+    const calendar = sit.NewCalendar()
+    const popover = sit.NewPopover()
+    popover.SetChild(calendar)
+    const button = sit.NewMenuButton()
+    button.SetPopover(popover)
+    button.SetAlwaysShowArrow(false)
+    root.Append(button)
+    const key = sinty.WidgetKey(root)
+    dateButtons.Edit(fn(&all col.Map<dateState>) void capture(key, initial) { all.Set(key, dateState { date = initial.Clone() quiet = false }) })
+    const gone = text.Copy(key)
+    discard root.OnDestroy(fn() void capture($gone) {
+        dateButtons.Edit(fn(&all col.Map<dateState>) void capture(gone) { discard all.Remove(gone) })
+    })
+    const made = DateButton { Root = root calendar = calendar button = button key = key }
+    made.SetDate(initial)
+    const picker = made.handle()
+    discard calendar.OnDaySelected(fn() void capture($picker, popover, $changed) {
+        if picker.isQuiet() return
+        const before = picker.Date()
+        const picked = kept(gio.NewDateTimeLocal(picker.calendar.GetYear(), picker.calendar.GetMonth() + 1, picker.calendar.GetDay(),
+            before.GetHour(), before.GetMinute(), 0.0), before)
+        picker.keep(picked)
+        popover.Popdown()
+        changed()
+    })
+    made
+}
+
+fn clockText(minutes i32) String { twoDigits(minutes / 60) + ":" + twoDigits(minutes % 60) }
+
+fn twoDigits(value i32) String { if value < 10 { "0" + format.I32(value) } else { format.I32(value) } }
+
+fn numberOf(value String) i32 {
+    match parse.I32(texts.Trim(value)) {
+        Ok(found): found
+        Err(_): 0
+    }
+}
+
+/// The times of a day a quarter of an hour apart, and the one asked for in its place.
+fn DayTimes(wanted i32) texts.List {
+    var list = texts.NewList()
+    var exact = false
+    var minutes = 0
+    while minutes < 1440 {
+        if !exact && wanted < minutes {
+            list.Append(clockText(wanted))
+            exact = true
+        }
+        if minutes == wanted { exact = true }
+        list.Append(clockText(minutes))
+        minutes += 15
+    }
+    if !exact { list.Append(clockText(wanted)) }
+    list
+}
+
+/// A list of the times of a day.
+struct TimeDrop {
+    Root sit.Box
+    drop sinty.ChoiceButton
+    key String
+
+    fn handle(self) TimeDrop { TimeDrop { Root = self.Root drop = self.drop key = text.Copy(self.key) } }
+
+    /// The time picked, as HH:MM.
+    fn Time(self) String {
+        const labels = self.drop.Labels()
+        const index = match i32.From(self.drop.Selected()) {
+            Ok(found): found
+            Err(_): -1
+        }
+        if index < 0 || index >= labels.Len() return "09:00"
+        labels.At(index)
+    }
+
+    /// Shows another time.
+    fn SetTime(self, value String) void {
+        const parts = texts.Split(value, 58)
+        const wanted = if parts.Len() == 2 { numberOf(parts.At(0)) * 60 + numberOf(parts.At(1)) } else { 540 }
+        const list = DayTimes(wanted)
+        self.setUpdating(true)
+        self.drop.SetStrings(list)
+        const shown = clockText(wanted)
+        var index = 0
+        while index < list.Len() {
+            if list.At(index) == shown { self.drop.SetSelected(position(index)) }
+            index += 1
+        }
+        self.setUpdating(false)
+    }
+
+    fn setUpdating(self, updating bool) void {
+        const key = text.Copy(self.key)
+        timeDrops.Edit(fn(&all col.Map<bool>) void capture(key, updating) { all.Set(key, updating) })
+    }
+
+    fn updating(self) bool {
+        var found = false
+        const key = text.Copy(self.key)
+        timeDrops.Edit(fn(&all col.Map<bool>) void capture(key, &found) {
+            discard all.Visit(key, fn(state bool) void capture(&found) { found = state })
+        })
+        found
+    }
+}
+
+@threadlocal
+var timeDrops col.Map<bool> = col.NewMap<bool>()
+
+fn position(index i32) u32 {
+    match u32.From(index) {
+        Ok(found): found
+        Err(_): 0
+    }
+}
+
+/// Builds a time list; changed runs when the person picks a time.
+fn NewTimeDrop(initial String, $changed fn() void) TimeDrop {
+    const root = sit.NewBox(.Horizontal, 0)
+    root.SetValign(.Center)
+    const drop = sinty.NewChoiceButtonFromStrings(texts.NewList())
+    drop.Button.AddCssClass("cal-time-drop")
+    root.Append(drop.Button)
+    const made = TimeDrop { Root = root drop = drop key = sinty.WidgetKey(root) }
+    made.SetTime(initial)
+    const gone = text.Copy(made.key)
+    discard root.OnDestroy(fn() void capture($gone) {
+        timeDrops.Edit(fn(&all col.Map<bool>) void capture(gone) { discard all.Remove(gone) })
+    })
+    const watched = made.handle()
+    drop.OnSelected(fn(selected u32) void capture($watched, $changed) {
+        discard selected
+        if !watched.updating() { changed() }
+    })
+    made
+}
+
+fn weekOfMonth(date gio.DateTime) i32 { (date.GetDayOfMonth() - 1) / 7 + 1 }
+
+fn frequencyAt(index u32) sinty.RecurrenceFrequency {
+    if index == 1 return .Daily
+    if index == 2 return .Weekly
+    if index == 3 return .Monthly
+    if index >= 4 return .Yearly
+    .None
+}
+
+fn frequencyIndex(value sinty.RecurrenceFrequency) u32 {
+    match value {
+        None: 0
+        Daily: 1
+        Weekly: 2
+        Monthly: 3
+        Yearly: 4
+    }
+}
+
+struct recurrenceState {
+    start gio.DateTime
+    toggles col.Vec<sit.ToggleButton>
+    updating bool
+}
+
+@threadlocal
+var recurrenceEditors col.Map<recurrenceState> = col.NewMap<recurrenceState>()
+
+/// The part of the event form that says how often the event repeats.
+struct RecurrenceEditor {
+    Root sit.Box
+    key String
+    frequency sinty.ChoiceButton
+    interval sit.SpinButton
+    unit sit.Label
+    intervalBox sit.Box
+    weekdaysBox sit.Box
+    monthly sinty.ChoiceButton
+    ends sinty.ChoiceButton
+    count sit.SpinButton
+    until DateButton
+    endBox sit.Box
+    summary sit.Label
+
+    fn handle(self) RecurrenceEditor {
+        RecurrenceEditor {
+            Root = self.Root key = text.Copy(self.key) frequency = self.frequency interval = self.interval unit = self.unit
+            intervalBox = self.intervalBox weekdaysBox = self.weekdaysBox monthly = self.monthly ends = self.ends count = self.count
+            until = self.until.handle() endBox = self.endBox summary = self.summary
+        }
+    }
+
+    fn change(self, change fn(&recurrenceState) void) void {
+        const key = text.Copy(self.key)
+        recurrenceEditors.Edit(fn(&all col.Map<recurrenceState>) void capture(key, change) { discard all.Edit(key, change) })
+    }
+
+    fn start(self) gio.DateTime {
+        var found Option<gio.DateTime> = .None
+        self.change(fn(&state recurrenceState) void capture(&found) { found = .Some(state.start.Clone()) })
+        const date = found else { nowLocal() }
+        date
+    }
+
+    fn setUpdating(self, updating bool) void { self.change(fn(&state recurrenceState) void capture(updating) { state.updating = updating }) }
+
+    fn updating(self) bool {
+        var found = true
+        self.change(fn(&state recurrenceState) void capture(&found) { found = state.updating })
+        found
+    }
+
+    /// Follows the date the event starts on.
+    fn SetStart(self, value gio.DateTime) void {
+        self.change(fn(&state recurrenceState) void capture(value) { state.start = value.Clone() })
+        self.updateMonthlyLabels()
+        self.refresh()
+    }
+
+    fn changed(self) void { if !self.updating() { self.refresh() } }
+
+    fn eachWeekday(self, visit fn(sit.ToggleButton, i32) void) void {
+        const first = sinty.CalendarFirstWeekday()
+        var toggles = col.NewVec<sit.ToggleButton>()
+        self.change(fn(&state recurrenceState) void capture(&toggles) {
+            state.toggles.Each(fn(index i32, toggle sit.ToggleButton) void capture(&toggles) {
+                discard index
+                toggles.Push(toggle)
+            })
+        })
+        toggles.Each(fn(index i32, toggle sit.ToggleButton) void capture(first, visit) { visit(toggle, (first - 1 + index) % 7 + 1) })
+    }
+
+    fn updateMonthlyLabels(self) void {
+        const start = self.start()
+        const weekday = sinty.RecurrenceWeekdayName(start.GetDayOfWeek(), false)
+        var labels = texts.NewList()
+        labels.Append(texts.Replace(i18n.TrIn("singularity-calendar", "On day %d"), "%d", format.I32(start.GetDayOfMonth())))
+        labels.Append(i18n.Fill2(i18n.TrIn("singularity-calendar", "On the %s %s"), sinty.RecurrenceOrdinal(weekOfMonth(start)), weekday))
+        labels.Append(i18n.Fill1(i18n.TrIn("singularity-calendar", "On the last %s"), weekday))
+        const selected = self.monthly.Selected()
+        const before = self.updating()
+        self.setUpdating(true)
+        self.monthly.SetStrings(labels)
+        self.monthly.SetSelected(if selected > 2 { 0 } else { selected })
+        self.setUpdating(before)
+    }
+
+    fn load(self, rrule String) void {
+        self.setUpdating(true)
+        self.updateMonthlyLabels()
+        const today = self.start().GetDayOfWeek()
+        match sinty.RecurrenceRuleParse(.Some(text.Copy(rrule))) {
+            Some(rule): self.show(rule, today)
+            None: {
+                self.frequency.SetSelected(0)
+                self.eachWeekday(fn(toggle sit.ToggleButton, weekday i32) void capture(today) { toggle.SetActive(weekday == today) })
+            }
+        }
+        self.setUpdating(false)
+    }
+
+    fn show(self, rule sinty.RecurrenceRule, today i32) void {
+        self.frequency.SetSelected(frequencyIndex(rule.Frequency))
+        self.interval.SetValue(f64.From(rule.Interval))
+        self.eachWeekday(fn(toggle sit.ToggleButton, weekday i32) void capture(rule, today) {
+            var on = rule.ByWeekday.Len() == 0 && weekday == today
+            rule.ByWeekday.Each(fn(index i32, day sinty.RecurrenceWeekday) void capture(weekday, &on) {
+                discard index
+                if day.Weekday == weekday { on = true }
+            })
+            toggle.SetActive(on)
+        })
+        const index = frequencyIndex(rule.Frequency)
+        if index >= 3 {
+            var chosen u32 = 0
+            rule.ByWeekday.Each(fn(at i32, day sinty.RecurrenceWeekday) void capture(&chosen) {
+                if at == 0 { chosen = if day.Position < 0 { 2 } else { 1 } }
+            })
+            self.monthly.SetSelected(chosen)
+        }
+        if rule.Count > 0 {
+            self.ends.SetSelected(2)
+            self.count.SetValue(f64.From(rule.Count))
+            return
+        }
+        match copyDate(rule.Until) {
+            Some(last): {
+                self.ends.SetSelected(1)
+                self.until.SetDate(last)
+            }
+            None: self.ends.SetSelected(0)
+        }
+    }
+
+    fn refresh(self) void {
+        const chosen = frequencyIndex(frequencyAt(self.frequency.Selected()))
+        const repeats = chosen != 0
+        self.intervalBox.SetVisible(repeats)
+        self.weekdaysBox.SetVisible(chosen == 2)
+        self.monthly.Button.SetVisible(chosen >= 3)
+        self.endBox.SetVisible(repeats)
+        self.count.SetVisible(self.ends.Selected() == 2)
+        self.until.Root.SetVisible(self.ends.Selected() == 1)
+        self.unit.SetLabel(unitName(chosen, self.interval.GetValueAsInt()))
+        const described = match sinty.RecurrenceRuleParse(.Some(self.Rrule())) {
+            Some(rule): rule.Describe(self.start())
+            None: ""
+        }
+        self.summary.SetLabel(described)
+        self.summary.SetVisible(repeats)
+    }
+
+    /// The rule chosen, empty when the event does not repeat.
+    fn Rrule(self) String {
+        const chosen = frequencyIndex(frequencyAt(self.frequency.Selected()))
+        if chosen == 0 return ""
+        const start = self.start()
+        var rule = sinty.NewRecurrenceRule(frequencyAt(self.frequency.Selected()), self.interval.GetValueAsInt())
+        if chosen == 2 {
+            var days = col.NewVec<sinty.RecurrenceWeekday>()
+            self.eachWeekday(fn(toggle sit.ToggleButton, weekday i32) void capture(&days) {
+                if toggle.GetActive() { days.Push(sinty.RecurrenceWeekday { Position = 0 Weekday = weekday }) }
+            })
+            if days.Len() == 0 { days.Push(sinty.RecurrenceWeekday { Position = 0 Weekday = start.GetDayOfWeek() }) }
+            rule.ByWeekday = $days
+        }
+        const place = self.monthly.Selected()
+        if chosen >= 3 && place != 0 {
+            if chosen == 4 { rule.ByMonth.Push(start.GetMonth()) }
+            rule.ByWeekday.Push(sinty.RecurrenceWeekday {
+                Position = if place == 1 { weekOfMonth(start) } else { -1 }
+                Weekday = start.GetDayOfWeek()
+            })
+        }
+        if self.ends.Selected() == 2 { rule.Count = self.count.GetValueAsInt() }
+        if self.ends.Selected() == 1 { rule.Until = .Some(localTime(self.until.Date(), 23, 59, 59.0)) }
+        rule.ToRrule()
+    }
+}
+
+fn unitName(frequency u32, count i32) String {
+    if frequency == 1 return i18n.TrNIn("singularity-calendar", "day", "days", count)
+    if frequency == 2 return i18n.TrNIn("singularity-calendar", "week", "weeks", count)
+    if frequency == 3 return i18n.TrNIn("singularity-calendar", "month", "months", count)
+    if frequency == 4 return i18n.TrNIn("singularity-calendar", "year", "years", count)
+    ""
+}
+
+fn spreadLabel(name String) sit.Label {
+    const label = sit.NewLabel(name)
+    label.SetHexpand(true)
+    label.SetXalign(0.0)
+    label
+}
+
+fn firstRunes(value String, count i32) String {
+    var end u64 = 0
+    var index = 0
+    while index < count && end < text.ByteLen(value) {
+        const rune = texts.RuneAt(value, end)
+        end += rune.Width
+        index += 1
+    }
+    texts.Slice(value, 0, end)
+}
+
+fn choices(names [String]) texts.List {
+    var list = texts.NewList()
+    for name in names { list.Append(text.Copy(name)) }
+    list
+}
+
+/// Runs on what the person changed in a recurrence form.
+fn withRecurrence(key String, use fn(RecurrenceEditor) void) void {
+    var found Option<RecurrenceEditor> = .None
+    recurrenceHandles.Edit(fn(&all col.Map<RecurrenceEditor>) void capture(key, &found) {
+        discard all.Visit(key, fn(editor RecurrenceEditor) void capture(&found) { found = .Some(editor.handle()) })
+    })
+    const editor = found else { return }
+    use(editor)
+}
+
+@threadlocal
+var recurrenceHandles col.Map<RecurrenceEditor> = col.NewMap<RecurrenceEditor>()
+
+fn recurrenceChanged(key String) void { withRecurrence(key, fn(editor RecurrenceEditor) void { editor.changed() }) }
+
+/// Builds the recurrence form for an event.
+fn NewRecurrenceEditor(start gio.DateTime, rrule String) RecurrenceEditor {
+    const root = sit.NewBox(.Vertical, 10)
+    const key = sinty.WidgetKey(root)
+    recurrenceEditors.Edit(fn(&all col.Map<recurrenceState>) void capture(key, start) {
+        all.Set(key, recurrenceState { start = start.Clone() toggles = col.NewVec<sit.ToggleButton>() updating = true })
+    })
+    const frequencyRow = sit.NewBox(.Horizontal, 8)
+    const frequency = sinty.NewChoiceButtonFromStrings(choices([
+        i18n.TrIn("singularity-calendar", "Never"), i18n.TrIn("singularity-calendar", "Daily"), i18n.TrIn("singularity-calendar", "Weekly"), i18n.TrIn("singularity-calendar", "Monthly"), i18n.TrIn("singularity-calendar", "Yearly")
+    ]))
+    frequencyRow.Append(spreadLabel(i18n.TrIn("singularity-calendar", "Repeat")))
+    frequencyRow.Append(frequency.Button)
+    root.Append(frequencyRow)
+    const intervalBox = sit.NewBox(.Horizontal, 8)
+    const interval = sit.NewSpinButtonWithRange(1.0, 99.0, 1.0)
+    const unit = sit.NewLabel("")
+    unit.SetWidthChars(7)
+    unit.SetXalign(0.0)
+    intervalBox.Append(spreadLabel(i18n.TrIn("singularity-calendar", "Every")))
+    intervalBox.Append(interval)
+    intervalBox.Append(unit)
+    root.Append(intervalBox)
+    const weekdaysBox = sit.NewBox(.Horizontal, 4)
+    weekdaysBox.SetHalign(.Center)
+    var index = 0
+    while index < 7 {
+        const weekday = (sinty.CalendarFirstWeekday() - 1 + index) % 7 + 1
+        index += 1
+        const toggle = sit.NewToggleButtonWithLabel(firstRunes(sinty.RecurrenceWeekdayName(weekday, true), 2))
+        toggle.AddCssClass("cal-weekday-toggle")
+        toggle.SetTooltipText(sinty.RecurrenceWeekdayName(weekday, false))
+        const pressed = text.Copy(key)
+        discard toggle.OnToggled(fn() void capture($pressed) { recurrenceChanged(pressed) })
+        weekdaysBox.Append(toggle)
+        recurrenceEditors.Edit(fn(&all col.Map<recurrenceState>) void capture(key, toggle) {
+            discard all.Edit(key, fn(&state recurrenceState) void capture(toggle) { state.toggles.Push(toggle) })
+        })
+    }
+    root.Append(weekdaysBox)
+    const monthly = sinty.NewChoiceButtonFromStrings(choices(["", "", ""]))
+    monthly.Button.SetHexpand(true)
+    root.Append(monthly.Button)
+    const endBox = sit.NewBox(.Horizontal, 8)
+    const ends = sinty.NewChoiceButtonFromStrings(choices([i18n.TrIn("singularity-calendar", "Never"), i18n.TrIn("singularity-calendar", "On Date"), i18n.TrIn("singularity-calendar", "After")]))
+    const count = sit.NewSpinButtonWithRange(1.0, 999.0, 1.0)
+    count.SetValue(10.0)
+    const dated = text.Copy(key)
+    const until = NewDateButton(plusMonths(start, 3), fn() void capture($dated) { recurrenceChanged(dated) })
+    endBox.Append(spreadLabel(i18n.TrIn("singularity-calendar", "Ends")))
+    endBox.Append(ends.Button)
+    endBox.Append(count)
+    endBox.Append(until.Root)
+    root.Append(endBox)
+    const summary = sit.NewLabel("")
+    summary.AddCssClass("dim-label")
+    summary.SetWrap(true)
+    summary.SetXalign(0.0)
+    root.Append(summary)
+    const editor = RecurrenceEditor {
+        Root = root key = text.Copy(key) frequency = frequency interval = interval unit = unit intervalBox = intervalBox
+        weekdaysBox = weekdaysBox monthly = monthly ends = ends count = count until = until endBox = endBox summary = summary
+    }
+    recurrenceHandles.Edit(fn(&all col.Map<RecurrenceEditor>) void capture(key, editor) { all.Set(key, editor.handle()) })
+    const gone = text.Copy(key)
+    discard root.OnDestroy(fn() void capture($gone) {
+        recurrenceHandles.Edit(fn(&all col.Map<RecurrenceEditor>) void capture(gone) { discard all.Remove(gone) })
+        recurrenceEditors.Edit(fn(&all col.Map<recurrenceState>) void capture(gone) { discard all.Remove(gone) })
+    })
+    editor.load(rrule)
+    connectChoice(frequency, key)
+    connectChoice(monthly, key)
+    connectChoice(ends, key)
+    connectSpin(interval, key)
+    connectSpin(count, key)
+    editor.refresh()
+    editor
+}
+
+fn connectChoice(choice sinty.ChoiceButton, key String) void {
+    const name = text.Copy(key)
+    choice.OnSelected(fn(selected u32) void capture($name) {
+        discard selected
+        recurrenceChanged(name)
+    })
+}
+
+fn connectSpin(spin sit.SpinButton, key String) void {
+    const name = text.Copy(key)
+    discard spin.OnValueChanged(fn() void capture($name) { recurrenceChanged(name) })
+}

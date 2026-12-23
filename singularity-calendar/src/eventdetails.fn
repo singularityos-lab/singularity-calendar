@@ -1,0 +1,342 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.services
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+fn addLine(parent sit.Box, icon String, line String) detailLine {
+    const row = sit.NewBox(.Horizontal, 8)
+    const image = sit.NewImageFromIconName(icon)
+    image.AddCssClass("dim-label")
+    image.SetValign(.Start)
+    image.SetMarginTop(2)
+    row.Append(image)
+    const label = sit.NewLabel(line)
+    label.SetWrap(true)
+    label.SetXalign(0.0)
+    label.SetHexpand(true)
+    label.SetSelectable(false)
+    row.Append(label)
+    parent.Append(row)
+    detailLine { row = row image = image label = label }
+}
+
+struct detailLine {
+    row sit.Box
+    image sit.Image
+    label sit.Label
+}
+
+fn colorDot(color String) sit.Box {
+    const dot = sit.NewBox(.Horizontal, 0)
+    dot.AddCssClass("cal-color-swatch")
+    dot.SetValign(.Center)
+    sinty.CalendarTint(dot, color)
+    dot
+}
+
+/// Says how long before an event its reminder comes.
+fn ReminderText(minutes i32) String {
+    if minutes == 0 return i18n.TrIn("singularity-calendar", "At start")
+    if minutes < 60 return counted(i18n.TrNIn("singularity-calendar", "%d minute before", "%d minutes before", minutes), minutes)
+    if minutes < 1440 return counted(i18n.TrNIn("singularity-calendar", "%d hour before", "%d hours before", minutes / 60), minutes / 60)
+    counted(i18n.TrNIn("singularity-calendar", "%d day before", "%d days before", minutes / 1440), minutes / 1440)
+}
+
+fn counted(template String, value i32) String { texts.Replace(template, "%d", format.I32(value)) }
+
+fn lastMoment(event sinty.CalendarEvent) gio.DateTime {
+    if event.AllDay { plusDays(event.EndTime, -1) } else { plusSeconds(event.EndTime, -1.0) }
+}
+
+fn whenText(event sinty.CalendarEvent) String {
+    if sinty.CalendarSameDay(event.StartTime, lastMoment(event)) return written(event.StartTime, "%A %-d %B %Y")
+    const last = if event.AllDay { plusDays(event.EndTime, -1) } else { event.EndTime.Clone() }
+    stripped(event.StartTime, "%-d %b") + " - " + stripped(last, "%-d %b %Y")
+}
+
+fn addLocation(box sit.Box, event sinty.CalendarEvent) void {
+    const place = text.Copy(event.Location)
+    if place == "" return
+    if text.StartsWith(place, "http://") || text.StartsWith(place, "https://") {
+        const link = sit.NewLinkButtonWithLabel(place, .Some(text.Copy(place)))
+        link.SetHalign(.Start)
+        const row = sit.NewBox(.Horizontal, 8)
+        const icon = sit.NewImageFromIconName("camera-web-symbolic")
+        icon.AddCssClass("dim-label")
+        row.Append(icon)
+        row.Append(link)
+        box.Append(row)
+        return
+    }
+    discard addLine(box, "mark-location-symbolic", place)
+    const now = nowLocal()
+    if event.StartTime.Compare(plusHours(now, -2)) <= 0 || event.StartTime.Compare(plusDays(now, 7)) >= 0 return
+    if sinty.CapabilityAvailable(sinty.ContractWeather()) {
+        const forecast = addLine(box, "weather-few-clouds-symbolic", i18n.TrIn("singularity-calendar", "Checking the weather…"))
+        forecast.row.SetVisible(false)
+        const at = if event.AllDay { plusHours(event.StartTime, 12).ToUnix() } else { event.StartTime.ToUnix() }
+        loadForecast(place, at, forecast)
+    }
+    if !event.AllDay && event.StartTime.Compare(now) > 0 && sinty.CapabilityAvailable(sinty.ContractMaps()) {
+        const travel = addLine(box, "find-location-symbolic", i18n.TrIn("singularity-calendar", "Checking travel time…"))
+        travel.row.SetVisible(false)
+        loadTravel(place, event.StartTime, travel)
+    }
+}
+
+fn roundedText(value f64) String { gio.StrdupPrintf("%.0f", [gio.PrintfF(value)]) }
+
+fn copyVariant(value Option<sinty.Variant>) Option<sinty.Variant> {
+    match value {
+        Some(found): .Some(found.Copy())
+        None: .None
+    }
+}
+
+fn loadForecast(place String, at i64, line detailLine) void {
+    sinty.CallCapability(sinty.ContractWeather(), "ForecastAt", sinty.VariantTuple2(sinty.VariantText(place), sinty.VariantInt64(at)),
+        fn(reply Option<sinty.Variant>, problem String) void capture(line) {
+            discard problem
+            const found = copyVariant(reply) else { return }
+            if !found.Is("(ssdis)") || !line.row.IsAlive() return
+            const icon = found.At(1).Text()
+            if icon != "" { line.image.SetFromIconName(icon + "-symbolic") }
+            const rain = found.At(3).Int32()
+            const degrees = roundedText(found.At(2).Double())
+            line.label.SetLabel(if rain > 0 {
+                gio.StrdupPrintf(texts.Replace(i18n.TrIn("singularity-calendar", "%s, %d°, %d%% chance of rain"), "%d°", "%s°"),
+                    [gio.PrintfS(found.At(0).Text()), gio.PrintfS(degrees), gio.PrintfD(i64.From(rain))])
+            } else {
+                gio.StrdupPrintf(texts.Replace(i18n.TrIn("singularity-calendar", "%s, %d°"), "%d°", "%s°"), [gio.PrintfS(found.At(0).Text()), gio.PrintfS(degrees)])
+            })
+            line.label.SetTooltipText(i18n.Fill1(i18n.TrIn("singularity-calendar", "Forecast for %s"), found.At(4).Text()))
+            line.row.SetVisible(true)
+        })
+}
+
+fn loadTravel(place String, start gio.DateTime, line detailLine) void {
+    const leaves = start.Clone()
+    sinty.CallCapability(sinty.ContractMaps(), "TravelTime", sinty.VariantTuple2(sinty.VariantText(place), sinty.VariantText("car")),
+        fn(reply Option<sinty.Variant>, problem String) void capture($leaves, line) {
+            discard problem
+            const found = copyVariant(reply) else { return }
+            if !found.Is("(dds)") || !line.row.IsAlive() return
+            var minutes = numberOf(roundedText(found.At(0).Double() / 60.0))
+            if minutes < 1 { minutes = 1 }
+            const trip = if minutes < 60 {
+                counted(i18n.TrNIn("singularity-calendar", "%d min by car", "%d min by car", minutes), minutes)
+            } else {
+                gio.StrdupPrintf(i18n.TrIn("singularity-calendar", "%d h %d min by car"), [gio.PrintfD(i64.From(minutes / 60)), gio.PrintfD(i64.From(minutes % 60))])
+            }
+            const leave = plusMinutes(leaves, 0 - minutes)
+            line.label.SetLabel(if leave.Compare(nowLocal()) <= 0 {
+                i18n.Fill1(i18n.TrIn("singularity-calendar", "Leave now, %s"), trip)
+            } else {
+                i18n.Fill2(i18n.TrIn("singularity-calendar", "Leave by %s, %s"), written(leave, "%H:%M"), trip)
+            })
+            line.label.SetTooltipText(i18n.Fill1(i18n.TrIn("singularity-calendar", "Route to %s from your location"), found.At(2).Text()))
+            line.row.SetVisible(true)
+        })
+}
+
+fn addPeople(box sit.Box, event sinty.CalendarEvent) void {
+    if event.Attendees.Len() == 0 return
+    const people = sit.NewLabel(i18n.TrIn("singularity-calendar", "People"))
+    people.AddCssClass("heading")
+    people.SetXalign(0.0)
+    people.SetMarginTop(4)
+    box.Append(people)
+    if event.Organizer != "" {
+        const name = if event.OrganizerName != "" { text.Copy(event.OrganizerName) } else { text.Copy(event.Organizer) }
+        discard addLine(box, "avatar-default-symbolic", i18n.Fill1(i18n.TrIn("singularity-calendar", "%s (organizer)"), name))
+    }
+    var going i64 = 0
+    var declined i64 = 0
+    var pending i64 = 0
+    event.Attendees.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(box, &going, &declined, &pending) {
+        discard index
+        const status = text.Copy(attendee.Status)
+        if status == "ACCEPTED" { going += 1 }
+        if status == "DECLINED" { declined += 1 }
+        if status != "ACCEPTED" && status != "DECLINED" { pending += 1 }
+        const line = addLine(box, StatusIcon(status), attendee.DisplayName() + " · " + StatusLabel(status))
+        line.row.SetTooltipText(attendee.Email + if attendee.Role == "OPT-PARTICIPANT" { " · " + i18n.TrIn("singularity-calendar", "Optional") } else { "" })
+    })
+    const counts = sit.NewLabel(gio.StrdupPrintf(i18n.TrIn("singularity-calendar", "%d going, %d not going, %d awaiting"),
+        [gio.PrintfD(going), gio.PrintfD(declined), gio.PrintfD(pending)]))
+    counts.AddCssClass("dim-label")
+    counts.AddCssClass("caption")
+    counts.SetXalign(0.0)
+    box.Append(counts)
+}
+
+fn myAnswer(event sinty.CalendarEvent, owner String, organizerIsMe bool) Option<String> {
+    var found Option<String> = .None
+    if owner != "" {
+        event.Attendees.Each(fn(index i32, attendee sinty.CalendarAttendee) void capture(owner, &found) {
+            discard index
+            if sameEmail(attendee.Email, owner) { found = .Some(text.Copy(attendee.Status)) }
+        })
+    }
+    if organizerIsMe return .None
+    if found.IsNone() && owner == "" && event.Attendees.Len() == 1 return .Some(text.Copy(col.At(event.Attendees, 0).Status))
+    found
+}
+
+fn addInvite(box sit.Box, popover sit.Popover, window CalendarWindow, event sinty.CalendarEvent, mine String) void {
+    const banner = sit.NewBox(.Vertical, 6)
+    banner.AddCssClass("cal-invite-banner")
+    const question = sit.NewLabel(i18n.TrIn("singularity-calendar", "Going?"))
+    question.SetXalign(0.0)
+    question.AddCssClass("heading")
+    banner.Append(question)
+    const answers = sit.NewBox(.Horizontal, 6)
+    answers.SetHomogeneous(true)
+    addAnswer(answers, popover, window, event, mine, "ACCEPTED", i18n.TrIn("singularity-calendar", "Yes"))
+    addAnswer(answers, popover, window, event, mine, "TENTATIVE", i18n.TrIn("singularity-calendar", "Maybe"))
+    addAnswer(answers, popover, window, event, mine, "DECLINED", i18n.TrIn("singularity-calendar", "No"))
+    banner.Append(answers)
+    box.Append(banner)
+}
+
+fn addAnswer(
+    answers sit.Box, popover sit.Popover, window CalendarWindow, event sinty.CalendarEvent, mine String, status String, label String
+) void {
+    const button = sit.NewToggleButtonWithLabel(label)
+    button.SetActive(mine == status)
+    const target = window.Handle()
+    const about = event.Clone()
+    const chosen = text.Copy(status)
+    discard button.OnClicked(fn() void capture(popover, $target, $about, $chosen) {
+        popover.Popdown()
+        target.respond(about, chosen)
+    })
+    answers.Append(button)
+}
+
+fn addDetailAction(
+    actions sit.Box, popover sit.Popover, window CalendarWindow, event sinty.CalendarEvent, icon String, tooltip String,
+    $run fn(CalendarWindow, sinty.CalendarEvent) void
+) void {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.SetTooltipText(tooltip)
+    const target = window.Handle()
+    const about = event.Clone()
+    discard button.OnClicked(fn() void capture(popover, $target, $about, $run) {
+        popover.Popdown()
+        run(target, about)
+    })
+    actions.Append(button)
+}
+
+/// Builds the card that shows an event and what can be done with it.
+fn NewEventDetails(window CalendarWindow, event sinty.CalendarEvent, anchor sit.WidgetRef) sit.Popover {
+    const popover = sit.NewPopover()
+    popover.AddCssClass("cal-details-popover")
+    const box = sit.NewBox(.Vertical, 8)
+    box.AddCssClass("cal-details")
+    box.SetSizeRequest(320, -1)
+    const head = sit.NewBox(.Horizontal, 8)
+    head.Append(colorDot(event.Color))
+    const title = sit.NewLabel(untitled(event.Title))
+    title.AddCssClass("cal-details-title")
+    title.SetWrap(true)
+    title.SetXalign(0.0)
+    title.SetHexpand(true)
+    head.Append(title)
+    box.Append(head)
+    const provider = sinty.CalendarManagerDefault().GetProvider(event.CalendarId)
+    var calendarName = ""
+    var editable = false
+    match provider {
+        Some(found): {
+            calendarName = found.Name()
+            editable = IsEditable(found)
+        }
+        None: {}
+    }
+    discard addLine(box, "x-office-calendar-symbolic", calendarName)
+    discard addLine(box, "alarm-symbolic", whenText(event) + "\n" + sinty.CalendarTimeRange(event))
+    const repeats = repeatsAs(event)
+    if repeats != "" { discard addLine(box, "media-playlist-repeat-symbolic", repeats) }
+    addLocation(box, event)
+    if event.Alarms.Len() > 0 {
+        var parts = texts.NewList()
+        event.Alarms.Each(fn(index i32, minutes i32) void capture(&parts) {
+            discard index
+            parts.Append(ReminderText(minutes))
+        })
+        discard addLine(box, "preferences-system-notifications-symbolic", texts.Join(parts, ", "))
+    }
+    const owner = window.settings.GetString("owner-email")
+    const organizerIsMe = event.Organizer == "" || sameEmail(event.Organizer, owner)
+    addPeople(box, event)
+    match myAnswer(event, owner, organizerIsMe) {
+        Some(mine): addInvite(box, popover, window, event, mine)
+        None: {}
+    }
+    if event.Description != "" {
+        const notes = sit.NewLabel(event.Description)
+        notes.SetWrap(true)
+        notes.SetXalign(0.0)
+        notes.SetSelectable(true)
+        notes.SetMaxWidthChars(44)
+        notes.SetMarginTop(4)
+        box.Append(notes)
+    }
+    box.Append(detailActions(popover, window, event, anchor, editable, organizerIsMe))
+    popover.SetChild(box)
+    popover
+}
+
+fn detailActions(
+    popover sit.Popover, window CalendarWindow, event sinty.CalendarEvent, anchor sit.WidgetRef, editable bool, organizerIsMe bool
+) sit.Box {
+    const actions = sit.NewBox(.Horizontal, 6)
+    actions.SetMarginTop(8)
+    if editable {
+        addDetailAction(actions, popover, window, event, "user-trash-symbolic", i18n.TrIn("singularity-calendar", "Delete"),
+            fn(target CalendarWindow, about sinty.CalendarEvent) void { target.deleteEvent(about) })
+        addDetailAction(actions, popover, window, event, "edit-copy-symbolic", i18n.TrIn("singularity-calendar", "Duplicate"),
+            fn(target CalendarWindow, about sinty.CalendarEvent) void { target.duplicateEvent(about) })
+    }
+    addDetailAction(actions, popover, window, event, "edit-paste-symbolic", i18n.TrIn("singularity-calendar", "Copy"),
+        fn(target CalendarWindow, about sinty.CalendarEvent) void { target.copyEvent(about) })
+    addDetailAction(actions, popover, window, event, "document-save-symbolic", i18n.TrIn("singularity-calendar", "Export"),
+        fn(target CalendarWindow, about sinty.CalendarEvent) void { target.exportEvent(about) })
+    addDetailAction(actions, popover, window, event, "singularity-share-symbolic", i18n.TrIn("singularity-calendar", "Share"),
+        fn(target CalendarWindow, about sinty.CalendarEvent) void { target.shareEvent(about) })
+    if services.CollabInstalled() {
+        addDetailAction(actions, popover, window, event, "document-send-symbolic", i18n.TrIn("singularity-calendar", "Send to…"),
+            fn(target CalendarWindow, about sinty.CalendarEvent) void capture(anchor) { target.sendEvent(about, anchor) })
+    }
+    if editable && organizerIsMe && event.Attendees.Len() > 0 {
+        addDetailAction(actions, popover, window, event, "mail-send-symbolic", i18n.TrIn("singularity-calendar", "Send Invitations"),
+            fn(target CalendarWindow, about sinty.CalendarEvent) void {
+                discard target.App
+                discard SendInvites(StoredEvent(about), false)
+            })
+    }
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    actions.Append(spacer)
+    if !editable return actions
+    const change = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "Edit"))
+    change.AddCssClass("suggested-action")
+    const target = window.Handle()
+    const about = event.Clone()
+    discard change.OnClicked(fn() void capture(popover, $target, $about) {
+        popover.Popdown()
+        target.editEvent(about)
+    })
+    actions.Append(change)
+    actions
+}

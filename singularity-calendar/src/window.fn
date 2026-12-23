@@ -1,0 +1,719 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.services
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.text
+import texts
+
+fn palette() texts.List {
+    choices(["#3584e4", "#2ec27e", "#e5a50a", "#e66100", "#c01c28", "#9141ac", "#986a44", "#1c71d8", "#26a269", "#63452c"])
+}
+
+fn nextColor() String {
+    const colors = palette()
+    colors.At(sinty.CalendarManagerDefault().GetProviders().Len() % colors.Len())
+}
+
+struct windowState {
+    window Option<CalendarWindow>
+    date gio.DateTime
+    copied Option<sinty.CalendarEvent>
+    focused Option<sinty.CalendarEvent>
+    viewBefore String
+    importTarget String
+    refreshSource u32
+    listSource u32
+    toastSource u32
+    waiting col.Vec<fn(CalendarWindow) void>
+}
+
+@threadlocal
+var windows col.Map<windowState> = col.NewMap<windowState>()
+
+/// The parts of a Calendar window the code updates.
+struct CalendarWindow {
+    App sinty.AppWindow
+    key String
+    host sinty.AppHost
+    settings gio.Settings
+    views sit.Stack
+    month sinty.CalendarMonthView
+    week sinty.CalendarTimeGrid
+    day sinty.CalendarTimeGrid
+    agenda AgendaView
+    picker sinty.CalendarNavPicker
+    period sit.Label
+    group sinty.PreferencesGroup
+    accounts sit.Box
+    search sinty.SearchBubble
+
+    /// Returns a second handle of the same window.
+    fn Handle(self) CalendarWindow {
+        CalendarWindow {
+            App = self.App key = text.Copy(self.key) host = self.host settings = self.settings views = self.views month = self.month.Share()
+            week = self.week.Share() day = self.day.Share() agenda = self.agenda.Handle() picker = self.picker period = self.period
+            group = self.group accounts = self.accounts search = self.search
+        }
+    }
+
+    fn change(self, change fn(&windowState) void) void {
+        const key = text.Copy(self.key)
+        windows.Edit(fn(&all col.Map<windowState>) void capture(key, change) { discard all.Edit(key, change) })
+    }
+
+    fn date(self) gio.DateTime {
+        var found Option<gio.DateTime> = .None
+        self.change(fn(&state windowState) void capture(&found) { found = .Some(state.date.Clone()) })
+        const date = found else { nowLocal() }
+        date
+    }
+
+    fn setDate(self, date gio.DateTime) void { self.change(fn(&state windowState) void capture(date) { state.date = date.Clone() }) }
+
+    fn shownView(self) String { self.views.GetVisibleChildName() }
+
+    fn queueRefresh(self) void {
+        var waiting = false
+        self.change(fn(&state windowState) void capture(&waiting) { waiting = state.refreshSource != 0 })
+        if waiting return
+        const key = text.Copy(self.key)
+        const source = sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture($key) {
+            withWindow(key, fn(window CalendarWindow) void {
+                window.change(fn(&state windowState) void { state.refreshSource = 0 })
+                window.refreshCurrent()
+                window.populateCalendars()
+            })
+            false
+        })
+        self.change(fn(&state windowState) void capture(source) { state.refreshSource = source })
+    }
+
+    fn queueCalendarList(self) void {
+        var waiting = false
+        self.change(fn(&state windowState) void capture(&waiting) { waiting = state.listSource != 0 })
+        if waiting return
+        const key = text.Copy(self.key)
+        const source = sit.AddTimeout(sit.PriorityDefault(), 200, fn() bool capture($key) {
+            withWindow(key, fn(window CalendarWindow) void {
+                window.change(fn(&state windowState) void { state.listSource = 0 })
+                window.populateCalendars()
+            })
+            false
+        })
+        self.change(fn(&state windowState) void capture(source) { state.listSource = source })
+    }
+
+    /// Shows one of the views: month, week, day or list.
+    fn ShowView(self, name String) void { if self.views.GetChildByName(name).IsSome() { self.views.SetVisibleChildName(name) } }
+
+    /// Goes one page back.
+    fn GoPrevious(self) void { self.step(-1) }
+
+    /// Goes one page ahead.
+    fn GoNext(self) void { self.step(1) }
+
+    fn step(self, direction i32) void {
+        const mode = self.shownView()
+        const date = self.date()
+        var next = plusMonths(date, direction)
+        if mode == "week" { next = plusWeeks(date, direction) }
+        if mode == "day" { next = plusDays(date, direction) }
+        self.setDate(next)
+        self.refreshCurrent()
+    }
+
+    /// Goes back to today.
+    fn GoToday(self) void {
+        self.setDate(nowLocal())
+        self.refreshCurrent()
+        const mode = self.shownView()
+        if mode == "week" { self.week.ScrollToWorkingHours() }
+        if mode == "day" { self.day.ScrollToWorkingHours() }
+    }
+
+    /// Moves the keyboard to the search.
+    fn StartSearch(self) void { self.search.GrabFocusEntry() }
+
+    fn viewBefore(self) String {
+        var found = ""
+        self.change(fn(&state windowState) void capture(&found) { found = text.Copy(state.viewBefore) })
+        found
+    }
+
+    fn setViewBefore(self, name String) void { self.change(fn(&state windowState) void capture(name) { state.viewBefore = text.Copy(name) }) }
+
+    fn searched(self, query String) void {
+        const filled = texts.Trim(query) != ""
+        if filled && !self.agenda.Searching() && self.shownView() != "list" { self.setViewBefore(self.shownView()) }
+        self.agenda.SetQuery(query)
+        if filled {
+            self.views.SetVisibleChildName("list")
+            return
+        }
+        const before = self.viewBefore()
+        if before != "list" { self.views.SetVisibleChildName(before) }
+    }
+
+    fn openDay(self, date gio.DateTime) void {
+        self.setDate(date)
+        self.views.SetVisibleChildName("day")
+        self.refreshCurrent()
+    }
+
+    fn refreshCurrent(self) void {
+        const date = self.date()
+        self.picker.SetDate(date.GetYear(), date.GetMonth(), date.GetDayOfMonth())
+        self.refreshView(self.shownView(), date)
+        self.updatePeriod()
+        self.App.SetTitle(written(date, i18n.TrIn("singularity-calendar", "%B %Y")))
+        self.updateBusyDays()
+    }
+
+    fn refreshView(self, mode String, date gio.DateTime) void {
+        if mode == "week" {
+            self.week.SetDate(date)
+            return
+        }
+        if mode == "day" {
+            self.day.SetDate(date)
+            return
+        }
+        if mode != "list" {
+            self.month.SetDate(date)
+            return
+        }
+        if self.agenda.Searching() { self.agenda.Refresh() } else { self.agenda.SetDate(date) }
+    }
+
+    fn updateBusyDays(self) void {
+        const year = self.picker.DisplayedYear()
+        const shown = self.picker.DisplayedMonth()
+        const month = kept(gio.NewDateTimeLocal(year, shown, 1, 0, 0, 0.0), nowLocal())
+        const picker = self.picker
+        sinty.CalendarManagerDefault().GetEvents(month, plusMonths(month, 1), fn($events col.Vec<sinty.CalendarEvent>) void capture(picker) {
+            if picker.Root.IsAlive() { picker.SetBusyDays(busyDays(events)) }
+        })
+    }
+
+    fn updatePeriod(self) void {
+        const date = self.date()
+        const mode = self.shownView()
+        var shown = written(date, i18n.TrIn("singularity-calendar", "%B %Y"))
+        if mode == "week" { shown = weekText(date) }
+        if mode == "day" { shown = written(date, "%a %-d %b %Y") }
+        if mode == "list" {
+            shown = if self.agenda.Searching() { i18n.TrIn("singularity-calendar", "Search Results") } else { i18n.Fill1(i18n.TrIn("singularity-calendar", "From %s"), stripped(date, "%-d %B")) }
+        }
+        self.period.SetLabel(shown)
+    }
+
+    fn defaultCalendar(self) String {
+        const id = self.settings.GetString("default-calendar")
+        if WritableCalendar(id).IsSome() { return id }
+        var first = ""
+        EditableCalendars().Each(fn(index i32, calendar sinty.WritableCalendarProvider) void capture(&first) {
+            if index == 0 { first = calendar.Provider().Id() }
+        })
+        if first != "" { first } else { "local-provider" }
+    }
+
+    fn withDefaults(self, $event sinty.CalendarEvent) sinty.CalendarEvent {
+        var filled = event
+        filled.CalendarId = self.defaultCalendar()
+        const alarm = self.settings.GetInt("default-alarm")
+        if alarm >= 0 {
+            filled.Alarms = col.NewVec<i32>()
+            filled.Alarms.Push(alarm)
+        }
+        filled
+    }
+
+    /// Opens the form for an event in the next hour.
+    fn NewEvent(self) void {
+        const now = nowLocal()
+        const mode = self.shownView()
+        const day = if mode == "month" || mode == "list" { now.Clone() } else { self.date() }
+        const hour = now.GetHour() + 1
+        const start = localTime(day, if hour > 23 { 23 } else { hour }, 0, 0.0)
+        self.createAt(start, plusMinutes(start, self.settings.GetInt("default-duration")), false)
+    }
+
+    /// Opens the form for an event at a time, or for a whole day.
+    fn NewEventAt(self, when gio.DateTime, timed bool, title String) void {
+        self.ShowDay(when)
+        const start = if timed { when.Clone() } else { startOfDay(when) }
+        const end = if timed { plusMinutes(when, self.settings.GetInt("default-duration")) } else { plusDays(start, 1) }
+        var event = self.withDefaults(BlankEvent(start, end, !timed))
+        event.Title = text.Copy(title)
+        self.openEditor(.None, event)
+    }
+
+    fn createAt(self, start gio.DateTime, end gio.DateTime, allDay bool) void {
+        self.openEditor(.None, self.withDefaults(BlankEvent(start, end, allDay)))
+    }
+
+    fn openEditor(self, original Option<sinty.CalendarEvent>, draft sinty.CalendarEvent) void {
+        NewEventEditor(self.Handle(), original, draft).Dialog.Window.Present()
+    }
+
+    /// Builds the form that SaveMigration of an editor kept.
+    fn RestoreEditor(self, data sinty.Variant) EventEditor {
+        const original = keptEvent(data, "original")
+        const draft = keptEvent(data, "draft") else { BlankEvent(self.date(), plusHours(self.date(), 1), false) }
+        const editor = NewEventEditor(self.Handle(), original, draft)
+        editor.RestoreMigration(data)
+        editor
+    }
+
+    /// Keeps the day, the view and the search for a restart.
+    fn SaveMigration(self) sinty.Variant {
+        var data = sinty.NewVariantBuilder("a{sv}")
+        data.AddEntry("date", sinty.VariantText(iso(self.date())))
+        data.AddEntry("view", sinty.VariantText(self.shownView()))
+        data.AddEntry("view-before-search", sinty.VariantText(self.viewBefore()))
+        data.AddEntry("query", sinty.VariantText(self.search.Text()))
+        data.End()
+    }
+
+    /// Puts back what SaveMigration kept.
+    fn RestoreMigration(self, data sinty.Variant) void {
+        match gio.NewDateTimeFromIso8601(data.LookupText("date", ""), .None) {
+            Some(date): self.setDate(inLocal(date))
+            None: {}
+        }
+        self.setViewBefore(data.LookupText("view-before-search", "month"))
+        const query = data.LookupText("query", "")
+        if query != "" {
+            self.search.SetText(query)
+            self.agenda.SetQuery(query)
+        }
+        self.ShowView(data.LookupText("view", "month"))
+        self.refreshCurrent()
+    }
+
+    fn toast(self, message String) void {
+        self.dropToast()
+        self.period.SetLabel(message)
+        const key = text.Copy(self.key)
+        const source = sit.AddTimeoutSeconds(sit.PriorityDefault(), 3, fn() bool capture($key) {
+            withWindow(key, fn(window CalendarWindow) void {
+                window.change(fn(&state windowState) void { state.toastSource = 0 })
+                window.updatePeriod()
+            })
+            false
+        })
+        self.change(fn(&state windowState) void capture(source) { state.toastSource = source })
+    }
+
+    fn dropToast(self) void {
+        var source u32 = 0
+        self.change(fn(&state windowState) void capture(&source) {
+            source = state.toastSource
+            state.toastSource = 0
+        })
+        if source != 0 { discard sit.RemoveSource(source) }
+    }
+
+    /// Shows a day.
+    fn ShowDay(self, date gio.DateTime) void {
+        if self.search.Text() != "" { self.SearchFor("") }
+        self.openDay(date)
+    }
+
+    /// Shows what matches a search.
+    fn SearchFor(self, query String) void {
+        self.search.SetText(query)
+        self.searched(query)
+    }
+
+    /// Goes to the day of an event and opens its card.
+    fn RevealEvent(self, calendar String, id String, start i64) void {
+        const when = fromUnix(start)
+        if self.search.Text() != "" { self.SearchFor("") }
+        self.setDate(when)
+        self.views.SetVisibleChildName("day")
+        self.refreshCurrent()
+        self.day.ScrollToTime(when)
+        const day = startOfDay(when)
+        const window = self.Handle()
+        const source = text.Copy(calendar)
+        const wanted = text.Copy(id)
+        sinty.CalendarManagerDefault().GetEvents(plusDays(day, -1), plusDays(day, 2),
+            fn($events col.Vec<sinty.CalendarEvent>) void capture($window, $source, $wanted, start) { window.showFound(events, source, wanted, start) })
+    }
+
+    fn showFound(self, events col.Vec<sinty.CalendarEvent>, calendar String, id String, start i64) void {
+        var found Option<sinty.CalendarEvent> = .None
+        events.Each(fn(index i32, event sinty.CalendarEvent) void capture(calendar, id, start, &found) {
+            discard index
+            if found.IsSome() || !text.Equal(event.Id, id) || !text.Equal(event.CalendarId, calendar) || event.StartTime.ToUnix() != start return
+            found = .Some(event.Clone())
+        })
+        const event = found else {
+            self.toast(i18n.TrIn("singularity-calendar", "Event deleted"))
+            return
+        }
+        const window = self.Handle()
+        discard sit.AddTimeout(sit.PriorityDefault(), 120, fn() bool capture($window, $event) {
+            if !window.App.Window.IsAlive() return false
+            const middle = window.views.GetWidth() / 2
+            window.openDetails(event, window.views.AsWidget(), .Some(sit.Rectangle { X = middle Y = 60 Width = 1 Height = 1 }))
+            false
+        })
+    }
+}
+
+fn keptEvent(data sinty.Variant, name String) Option<sinty.CalendarEvent> {
+    const value = data.Lookup(name) else { return .None }
+    if !value.Is(EventType()) return .None
+    .Some(EventFromVariant(value))
+}
+
+fn weekText(date gio.DateTime) String {
+    const first = sinty.CalendarWeekStart(date) else { return "" }
+    const last = plusDays(first, 6)
+    if first.GetMonth() == last.GetMonth() {
+        return format.I32(first.GetDayOfMonth()) + " - " + format.I32(last.GetDayOfMonth()) + " " + written(first, "%b %Y")
+    }
+    stripped(first, "%-d %b") + " - " + stripped(last, "%-d %b %Y")
+}
+
+fn busyDays(events col.Vec<sinty.CalendarEvent>) texts.List {
+    var known = col.NewMap<bool>()
+    events.Each(fn(index i32, event sinty.CalendarEvent) void capture(&known) {
+        discard index
+        const last = lastMoment(event)
+        var day = kept(sinty.CalendarDayStart(event.StartTime), event.StartTime)
+        var count = 0
+        while count < 62 && day.Compare(last) <= 0 {
+            known.Set(written(day, "%Y-%m-%d"), true)
+            day = plusDays(day, 1)
+            count += 1
+        }
+        known.Set(written(event.StartTime, "%Y-%m-%d"), true)
+    })
+    var days = texts.NewList()
+    known.Each(fn(day String, marked bool) void capture(&days) {
+        discard marked
+        days.Append(text.Copy(day))
+    })
+    days
+}
+
+/// Finds the Calendar window behind a native window.
+fn WindowOf(window sit.Window) Option<CalendarWindow> { windowByKey(sinty.WidgetKey(window)) }
+
+fn copyWindow(window Option<CalendarWindow>) Option<CalendarWindow> {
+    match window {
+        Some(found): .Some(found.Handle())
+        None: .None
+    }
+}
+
+fn windowByKey(key String) Option<CalendarWindow> {
+    var found Option<CalendarWindow> = .None
+    windows.Edit(fn(&all col.Map<windowState>) void capture(key, &found) {
+        discard all.Visit(key, fn(state windowState) void capture(&found) {
+            found = copyWindow(state.window)
+        })
+    })
+    found
+}
+
+fn withWindow(key String, use fn(CalendarWindow) void) void {
+    const window = windowByKey(key) else { return }
+    use(window)
+}
+
+fn windowCall(key String, $use fn(CalendarWindow) void) fn() void {
+    const name = text.Copy(key)
+    fn() void capture($name, $use) { withWindow(name, use) }
+}
+
+fn addPage(views sit.Stack, page sit.Widget, name String, title String) void { discard views.AddTitled(page, name, title) }
+
+/// Builds the window of Calendar.
+fn NewCalendarWindow(host sinty.AppHost, settings gio.Settings) CalendarWindow {
+    const app = host.NewWindow(i18n.TrIn("singularity-calendar", "Calendar"), 1180, 760)
+    const key = sinty.WidgetKey(app.Window)
+    windows.Edit(fn(&all col.Map<windowState>) void capture(key) {
+        all.Set(key, windowState {
+            window = .None date = nowLocal() copied = .None focused = .None viewBefore = "month" importTarget = "" refreshSource = 0
+            listSource = 0 toastSource = 0 waiting = col.NewVec<fn(CalendarWindow) void>()
+        })
+    })
+    const manager = sinty.CalendarManagerDefault()
+    RegisterCalendars()
+    const month = sinty.NewCalendarMonthView(manager)
+    const week = sinty.NewCalendarWeekView(manager)
+    const day = sinty.NewCalendarDayView(manager)
+    const agenda = NewAgendaView(windowCall(key, fn(window CalendarWindow) void { window.search.SetText("") }))
+    const views = sit.NewStack()
+    views.SetHexpand(true)
+    views.SetVexpand(true)
+    views.SetTransitionType(.Crossfade)
+    addPage(views, month.Root, "month", i18n.TrIn("singularity-calendar", "Month"))
+    addPage(views, week.Root, "week", i18n.TrIn("singularity-calendar", "Week"))
+    addPage(views, day.Root, "day", i18n.TrIn("singularity-calendar", "Day"))
+    addPage(views, agenda.Root, "list", i18n.TrIn("singularity-calendar", "List"))
+    discard app.AddBubbleIcon("go-previous-symbolic", i18n.TrIn("singularity-calendar", "Previous"), windowCall(key, fn(window CalendarWindow) void { window.GoPrevious() }))
+    discard app.AddBubbleIcon("x-office-calendar-symbolic", i18n.TrIn("singularity-calendar", "Today"), windowCall(key, fn(window CalendarWindow) void { window.GoToday() }))
+    discard app.AddBubbleIcon("go-next-symbolic", i18n.TrIn("singularity-calendar", "Next"), windowCall(key, fn(window CalendarWindow) void { window.GoNext() }))
+    const period = app.AddBubbleLabel("", false)
+    const switcher = sinty.NewBubbleSwitcher()
+    switcher.SetStack(views)
+    app.AddBubbleWidget(switcher.Root)
+    const typed = text.Copy(key)
+    const search = app.AddBubbleSearch(i18n.TrIn("singularity-calendar", "Search Events"), fn(query String) void capture($typed) {
+        withWindow(typed, fn(window CalendarWindow) void capture(query) { window.searched(query) })
+    })
+    discard app.AddBubbleIcon("list-add-symbolic", i18n.TrIn("singularity-calendar", "New Event"), windowCall(key, fn(window CalendarWindow) void { window.NewEvent() }))
+    app.SetContent(views)
+    const picker = sinty.NewCalendarNavPicker()
+    picker.Root.SetMarginBottom(4)
+    views.AddCssClass("cal-views")
+    const group = sinty.NewPreferencesGroup(i18n.TrIn("singularity-calendar", "Calendars"))
+    const accounts = sit.NewBox(.Vertical, 8)
+    app.SetSidebar(buildSidebar(key, picker, group, accounts))
+    app.SetSidebarVisible(true)
+    app.SetSidebarWidth(240)
+    const window = CalendarWindow {
+        App = app key = text.Copy(key) host = host settings = settings views = views month = month week = week day = day agenda = agenda
+        picker = picker period = period group = group accounts = accounts search = search
+    }
+    window.change(fn(&state windowState) void capture(window) { state.window = .Some(window.Handle()) })
+    connectViews(window)
+    connectSources(window)
+    addWindowActions(window)
+    window.populateCalendars()
+    const mode = settings.GetString("default-view")
+    views.SetVisibleChildName(if views.GetChildByName(mode).IsSome() { mode } else { "month" })
+    window.refreshCurrent()
+    window
+}
+
+fn buildSidebar(key String, picker sinty.CalendarNavPicker, group sinty.PreferencesGroup, accounts sit.Box) sit.Box {
+    const sidebar = sit.NewBox(.Vertical, 0)
+    sidebar.SetMarginTop(54)
+    sidebar.SetMarginStart(8)
+    sidebar.SetMarginEnd(8)
+    sinty.ApplyTitlebarInset(sidebar)
+    const host = sit.NewBox(.Vertical, 0)
+    host.Append(picker.Root)
+    sidebar.Append(host)
+    sidebar.Append(sit.NewSeparator(.Horizontal))
+    const side = sit.NewBox(.Vertical, 8)
+    side.Append(group.Root)
+    side.Append(accounts)
+    const actions = sit.NewBox(.Horizontal, 6)
+    actions.SetHomogeneous(true)
+    actions.SetMarginStart(4)
+    actions.SetMarginEnd(4)
+    const create = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "New Calendar"))
+    discard create.OnClicked(windowCall(key, fn(window CalendarWindow) void capture(create) { window.newCalendarMenu(create) }))
+    const bring = sit.NewButtonWithLabel(i18n.TrIn("singularity-calendar", "Import"))
+    discard bring.OnClicked(windowCall(key, fn(window CalendarWindow) void { window.ChooseImport("") }))
+    actions.Append(create)
+    actions.Append(bring)
+    side.Append(actions)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetChild(side)
+    scroll.SetVexpand(true)
+    scroll.SetMarginTop(4)
+    scroll.SetPolicy(.Never, .Automatic)
+    sidebar.Append(scroll)
+    sidebar
+}
+
+fn activation(key String) fn(sinty.CalendarEventActivation) void {
+    const name = text.Copy(key)
+    fn(activated sinty.CalendarEventActivation) void capture($name) {
+        withWindow(name, fn(window CalendarWindow) void capture(activated) { window.openDetails(activated.Event, activated.Source, .None) })
+    }
+}
+
+fn dayPicked(key String) fn(gio.DateTime) void {
+    const name = text.Copy(key)
+    fn(date gio.DateTime) void capture($name) { withWindow(name, fn(window CalendarWindow) void capture(date) { window.openDay(date) }) }
+}
+
+fn creation(key String) fn(sinty.CalendarCreateRequest) void {
+    const name = text.Copy(key)
+    fn(asked sinty.CalendarCreateRequest) void capture($name) {
+        withWindow(name, fn(window CalendarWindow) void capture(asked) { window.createAt(asked.Start, asked.End, asked.AllDay) })
+    }
+}
+
+fn copying(key String) fn(sinty.CalendarEventShift) void {
+    const name = text.Copy(key)
+    fn(shift sinty.CalendarEventShift) void capture($name) {
+        withWindow(name, fn(window CalendarWindow) void capture(shift) {
+            const copy = CopyEventTo(shift.Event, shift.NewStart, "") else { return }
+            window.toast(i18n.Fill1(i18n.TrIn("singularity-calendar", "Copied \"%s\""), copy.Title))
+        })
+    }
+}
+
+fn connectGrid(grid sinty.CalendarTimeGrid, key String) void {
+    discard grid.OnEventActivated(activation(key))
+    discard grid.OnDaySelected(dayPicked(key))
+    discard grid.OnCreateRequested(creation(key))
+    discard grid.OnEventMoved(fn(shift sinty.CalendarEventShift) void { MoveEvent(shift.Event, shift.NewStart) })
+    discard grid.OnEventCopied(copying(key))
+}
+
+fn connectViews(window CalendarWindow) void {
+    const key = text.Copy(window.key)
+    discard window.month.OnEventActivated(activation(key))
+    discard window.month.OnDaySelected(dayPicked(key))
+    discard window.month.OnCreateRequested(creation(key))
+    connectGrid(window.week, key)
+    connectGrid(window.day, key)
+    discard window.agenda.list.OnEventActivated(activation(key))
+    const date = window.date()
+    window.picker.SetDate(date.GetYear(), date.GetMonth(), date.GetDayOfMonth())
+    const picked = text.Copy(key)
+    window.picker.OnDateSelected(fn(year i32, month i32, day i32) void capture($picked) {
+        const chosen = kept(gio.NewDateTimeLocal(year, month, day, 0, 0, 0.0), nowLocal())
+        withWindow(picked, fn(window CalendarWindow) void capture(chosen) {
+            window.setDate(chosen)
+            window.refreshCurrent()
+        })
+    })
+    const turned = text.Copy(key)
+    window.picker.OnMonthChanged(fn(year i32, month i32) void capture($turned) {
+        discard year
+        discard month
+        withWindow(turned, fn(window CalendarWindow) void { window.updateBusyDays() })
+    })
+    window.picker.OnTodayClicked(windowCall(key, fn(window CalendarWindow) void { window.GoToday() }))
+    discard window.views.OnVisibleChildName(windowCall(key, fn(window CalendarWindow) void { window.refreshCurrent() }))
+    discard window.App.Window.OnMap(windowCall(key, fn(window CalendarWindow) void { window.shown() }))
+}
+
+fn connectSources(window CalendarWindow) void {
+    const key = text.Copy(window.key)
+    const manager = sinty.CalendarManagerDefault()
+    const events = manager.OnEventsChanged(windowCall(key, fn(window CalendarWindow) void { window.queueRefresh() }))
+    const providers = manager.OnProvidersChanged(windowCall(key, fn(window CalendarWindow) void { window.populateCalendars() }))
+    const changed = text.Copy(key)
+    const accounts = sinty.AccountsManagerDefault().OnAccountChanged(fn(account sinty.Account) void capture($changed) {
+        discard account
+        withWindow(changed, fn(window CalendarWindow) void { window.queueCalendarList() })
+    })
+    const status = services.ConnectCalendarStatus(windowCall(key, fn(window CalendarWindow) void { window.queueCalendarList() }))
+    const weekends = sinty.WatchSetting(window.settings, "show-weekends", windowCall(key, fn(window CalendarWindow) void { window.syncWeekends() }))
+    window.syncWeekends()
+    const settings = window.settings
+    const gone = text.Copy(key)
+    discard window.App.Window.OnDestroy(fn() void capture(events, providers, accounts, status, weekends, settings, $gone) {
+        const manager = sinty.CalendarManagerDefault()
+        manager.DisconnectEventsChanged(events)
+        manager.DisconnectProvidersChanged(providers)
+        sinty.AccountsManagerDefault().DisconnectAccountChanged(accounts)
+        services.DisconnectCalendarStatus(status)
+        settings.Disconnect(weekends)
+        dropSources(gone)
+        windows.Edit(fn(&all col.Map<windowState>) void capture(gone) { discard all.Remove(gone) })
+    })
+}
+
+fn dropSources(key String) void {
+    var sources = col.NewVec<u32>()
+    windows.Edit(fn(&all col.Map<windowState>) void capture(key, &sources) {
+        discard all.Edit(key, fn(&state windowState) void capture(&sources) {
+            sources.Push(state.refreshSource)
+            sources.Push(state.listSource)
+            sources.Push(state.toastSource)
+        })
+    })
+    sources.Each(fn(index i32, source u32) void {
+        discard index
+        if source != 0 { discard sit.RemoveSource(source) }
+    })
+}
+
+fn addWindowActions(window CalendarWindow) void {
+    const key = text.Copy(window.key)
+    window.App.AddCommand("close", windowCall(key, fn(window CalendarWindow) void { window.App.Window.Close() }))
+    window.App.AddCommand("toggle-sidebar", windowCall(key, fn(window CalendarWindow) void { window.App.SetSidebarVisible(!window.App.SidebarVisible()) }))
+    window.App.AddCommand("copy-event", windowCall(key, fn(window CalendarWindow) void { window.copyFocused() }))
+    window.App.AddCommand("paste-event", windowCall(key, fn(window CalendarWindow) void { window.pasteEvent() }))
+    window.App.EnableCommand("copy-event", false)
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(keyval u32, code u32, state u32) bool capture($key) {
+        discard code
+        var used = false
+        withWindow(key, fn(window CalendarWindow) void capture(keyval, state, &used) { used = window.keyPressed(keyval, state) })
+        used
+    })
+    window.App.Window.AddController(keys)
+}
+
+methods CalendarWindow {
+    fn syncWeekends(self) void {
+        const shown = self.settings.GetBoolean("show-weekends")
+        self.month.SetShowWeekends(shown)
+        self.week.SetShowWeekends(shown)
+    }
+
+    fn writing(self) bool {
+        const focus = self.App.Window.GetFocus() else { return false }
+        focus.AsEditable().IsSome()
+    }
+
+    fn keyPressed(self, keyval u32, state u32) bool {
+        if keyval == sit.KeyEscape() && self.agenda.Searching() {
+            self.search.SetText("")
+            return true
+        }
+        if (state & sit.ModifierTypeControlMask()) == 0 || self.writing() return false
+        if keyval == sit.Keyv() || keyval == sit.KeyV() {
+            self.pasteEvent()
+            return true
+        }
+        if (keyval == sit.Keyc() || keyval == sit.KeyC()) && self.focused().IsSome() {
+            self.copyFocused()
+            return true
+        }
+        false
+    }
+
+    fn shown(self) void {
+        const key = text.Copy(self.key)
+        discard sit.AddTimeout(sit.PriorityDefault(), 250, fn() bool capture($key) {
+            withWindow(key, fn(window CalendarWindow) void { window.runWaiting() })
+            false
+        })
+    }
+
+    fn runWaiting(self) void {
+        while true {
+            var next Option<fn(CalendarWindow) void> = .None
+            self.change(fn(&state windowState) void capture(&next) { if state.waiting.Len() > 0 { next = .Some(state.waiting.RemoveAt(0)) } })
+            const run = next else { return }
+            run(self.Handle())
+        }
+    }
+
+    /// Runs work on the window once it is on screen.
+    fn WhenShown(self, $work fn(CalendarWindow) void) void {
+        if self.App.Window.GetMapped() {
+            self.App.Present()
+            work(self.Handle())
+            return
+        }
+        var pending Option<fn(CalendarWindow) void> = .Some($work)
+        self.change(fn(&state windowState) void capture(&pending) {
+            const run = replace pending with .None else { return }
+            state.waiting.Push($run)
+        })
+        self.App.Present()
+    }
+}

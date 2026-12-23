@@ -9,12 +9,8 @@ Calendar app for the Singularity Desktop.
 ## Requirements
 
 - [Meson](https://mesonbuild.com/) >= 0.59
-- [Vala](https://vala.dev/) compiler
-- [Vetro](https://github.com/singularityos-lab/vetro/) compiler
-- GTK4
-- libgee-0.8
-- libsoup-3.0
-- [libsingularity](https://github.com/singularityos-lab/libsingularity)
+- The Foundation compiler (`foundationc`)
+- [libsinty](https://github.com/singularityos-lab/libsinty) and [sit](https://github.com/singularityos-lab/sit), next to this repository in `libsinty-own`
 
 ## Build & Install
 
@@ -23,6 +19,9 @@ meson setup build
 meson compile -C build
 meson install -C build
 ```
+
+`-Dfoundation_binary=PATH` installs a program that was built before.
+`-Dlegacy_vala=true` builds the former Vala implementation in `legacy/`.
 
 ## License
 

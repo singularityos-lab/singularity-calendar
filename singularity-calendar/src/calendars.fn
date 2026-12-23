@@ -1,0 +1,644 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.services
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.text
+import texts
+
+/// Makes every calendar of this computer and of the online accounts known.
+fn RegisterCalendars() void {
+    const manager = sinty.CalendarManagerDefault()
+    sinty.LocalProviderRegisterAll(manager)
+    sinty.WebCalendarRegisterAll(manager)
+    services.AccountCalendarsRegisterAll(manager)
+}
+
+fn onlineStatus(calendar services.AccountCalendarProvider) String {
+    match sinty.AccountsManagerDefault().GetAccount(calendar.AccountId()) {
+        Some(account): { if account.Attention() == "reauth" return i18n.TrIn("singularity-calendar", "Sign in again in Settings") }
+        None: {}
+    }
+    const problem = calendar.LastError()
+    if problem != "" && !calendar.Offline() return i18n.Fill1(i18n.TrIn("singularity-calendar", "Sync failed: %s"), problem)
+    if calendar.Offline() || services.CalendarDiscoveryError(calendar.AccountId()) != "" {
+        return i18n.TrIn("singularity-calendar", "Offline. Changes sync when back online.")
+    }
+    if calendar.Syncing() && calendar.LastSync() == 0 return i18n.TrIn("singularity-calendar", "Syncing…")
+    if calendar.ReadOnly() return i18n.TrIn("singularity-calendar", "Read-only")
+    ""
+}
+
+fn onlineCalendars() col.Vec<services.AccountCalendarProvider> {
+    var list = col.NewVec<services.AccountCalendarProvider>()
+    sinty.CalendarManagerDefault().GetProviders().Each(fn(index i32, provider sinty.CalendarProvider) void capture(&list) {
+        discard index
+        match services.AccountCalendarProviderFrom(provider) {
+            Some(online): list.Push($online)
+            None: {}
+        }
+    })
+    list.Sort(fn(a services.AccountCalendarProvider, b services.AccountCalendarProvider) i32 {
+        const order = gio.Utf8Collate(a.AccountName(), b.AccountName())
+        if order != 0 return order
+        text.Compare(a.AccountId(), b.AccountId())
+    })
+    list
+}
+
+fn calendarRow(name String, status String, visible bool, color String) sinty.SwitchRow {
+    const row = sinty.NewSwitchRow(name, status, visible)
+    const dot = colorDot(color)
+    dot.SetMarginEnd(4)
+    row.Action.AddPrefix(dot)
+    row
+}
+
+fn optionsButton() sit.Button {
+    const button = sit.NewButtonFromIconName("view-more-symbolic")
+    button.AddCssClass("flat")
+    button.SetValign(.Center)
+    button.SetTooltipText(i18n.TrIn("singularity-calendar", "Calendar Options"))
+    button
+}
+
+fn removeChildren(box sit.Box) void { sinty.ClearBox(box) }
+
+fn nameEntry(hint String, value String) sit.Entry {
+    const entry = sit.NewEntry()
+    entry.SetPlaceholderText(hint)
+    entry.SetText(value)
+    entry
+}
+
+struct colorChoice {
+    colors texts.List
+    buttons col.Vec<sit.ToggleButton>
+
+    fn chosen(self, fallback String) String {
+        var found = text.Copy(fallback)
+        const colors = sinty.CalendarCopyTexts(self.colors)
+        self.buttons.Each(fn(index i32, button sit.ToggleButton) void capture(colors, &found) {
+            if button.GetActive() { found = colors.At(index) }
+        })
+        found
+    }
+}
+
+fn addColors(area sit.Box, chosen String) colorChoice {
+    const row = sit.NewBox(.Horizontal, 6)
+    row.SetHalign(.Center)
+    const colors = palette()
+    var buttons = col.NewVec<sit.ToggleButton>()
+    var first Option<sit.ToggleButton> = .None
+    var index = 0
+    while index < colors.Len() {
+        const color = colors.At(index)
+        index += 1
+        const button = sit.NewToggleButton()
+        button.AddCssClass("cal-color-choice")
+        const swatch = sit.NewBox(.Horizontal, 0)
+        swatch.AddCssClass("cal-color-swatch")
+        swatch.SetSizeRequest(18, 18)
+        sinty.CalendarTint(swatch, color)
+        button.SetChild(swatch)
+        match first {
+            Some(group): button.SetGroup(group)
+            None: { first = .Some(button) }
+        }
+        button.SetActive(color == chosen)
+        row.Append(button)
+        buttons.Push(button)
+    }
+    area.Append(row)
+    colorChoice { colors = colors buttons = buttons }
+}
+
+fn baseName(path String) String {
+    const name = gio.PathBasename(path)
+    if text.EndsWith(name, ".ics") { texts.Slice(name, 0, text.ByteLen(name) - 4) } else { name }
+}
+
+methods CalendarWindow {
+    fn populateCalendars(self) void {
+        self.group.Clear()
+        removeChildren(self.accounts)
+        const window = self.Handle()
+        var groups = col.NewMap<sinty.PreferencesGroup>()
+        onlineCalendars().Each(fn(index i32, online services.AccountCalendarProvider) void capture(window, &groups) {
+            discard index
+            const id = online.AccountId()
+            if !groups.Has(id) {
+                const made = sinty.NewPreferencesGroup(online.AccountName())
+                window.accounts.Append(made.Root)
+                groups.Set(id, made)
+            }
+            discard groups.Visit(id, fn(group sinty.PreferencesGroup) void capture(window, online) { window.addOnlineRow(online, group) })
+        })
+        const chosen = self.defaultCalendar()
+        sinty.CalendarManagerDefault().GetProviders().Each(fn(index i32, provider sinty.CalendarProvider) void capture(window, chosen) {
+            discard index
+            if services.AccountCalendarProviderFrom(provider).IsNone() { window.addLocalRow(provider, chosen) }
+        })
+    }
+
+    fn addOnlineRow(self, online services.AccountCalendarProvider, group sinty.PreferencesGroup) void {
+        const row = calendarRow(online.Name(), onlineStatus(online), online.IsVisible(), online.Color())
+        const switched = services.AccountCalendarProvider { Id = online.Id() }
+        row.OnActiveChanged(fn() void capture(row, $switched) { switched.SetIsVisible(row.Active()) })
+        const button = optionsButton()
+        const window = self.Handle()
+        discard button.OnClicked(fn() void capture($window, button) {
+            const menu = sinty.NewContextMenu(button)
+            const synced = window.Handle()
+            menu.AddItem(i18n.TrIn("singularity-calendar", "Sync Now"), "view-refresh-symbolic", fn() void capture($synced) { synced.SyncNow() })
+            menu.AddItem(i18n.TrIn("singularity-calendar", "Account Settings"), "emblem-system-symbolic", fn() void {
+                match sinty.OpenShellSettings("accounts") {
+                    Ok: {}
+                    Err(problem): gio.Warning("singularity-calendar", "Failed to open settings: " + problem)
+                }
+            })
+            UnparentWhenClosed(menu.Popover)
+            menu.Popup()
+        })
+        row.Action.AddSuffix(button)
+        group.AddRow(row.Action.Row)
+    }
+
+    fn addLocalRow(self, provider sinty.CalendarProvider, chosen String) void {
+        var status = if provider.Id() == chosen { i18n.TrIn("singularity-calendar", "Default") } else { "" }
+        match sinty.WebCalendarProviderFrom(provider) {
+            Some(web): { if web.LastError() != "" { status = i18n.TrIn("singularity-calendar", "Could not update") } }
+            None: {}
+        }
+        const row = calendarRow(provider.Name(), status, provider.IsVisible(), provider.Color())
+        const switched = provider.Share()
+        row.OnActiveChanged(fn() void capture(row, $switched) {
+            switched.SetIsVisible(row.Active())
+            match sinty.LocalProviderFrom(switched) {
+                Some(local): local.RememberVisibility()
+                None: {}
+            }
+            match sinty.WebCalendarProviderFrom(switched) {
+                Some(web): web.RememberVisibility()
+                None: {}
+            }
+        })
+        match sinty.WebCalendarProviderFrom(provider) {
+            Some(web): self.addWebOptions(row, web)
+            None: {}
+        }
+        if provider.Writable().IsSome() { self.addLocalOptions(row, provider, chosen) }
+        self.group.AddRow(row.Action.Row)
+    }
+
+    fn addWebOptions(self, row sinty.SwitchRow, web sinty.WebCalendarProvider) void {
+        const button = optionsButton()
+        const window = self.Handle()
+        const calendar = web.Share()
+        discard button.OnClicked(fn() void capture($window, $calendar, button) {
+            const menu = sinty.NewContextMenu(button)
+            const editing = window.Handle()
+            const edited = calendar.Share()
+            menu.AddItem(i18n.TrIn("singularity-calendar", "Edit"), "document-edit-symbolic", fn() void capture($editing, $edited) { editing.editWebCalendar(edited) })
+            const updating = window.Handle()
+            const updated = calendar.Share()
+            menu.AddItem(i18n.TrIn("singularity-calendar", "Update Now"), "view-refresh-symbolic", fn() void capture($updating, $updated) {
+                const key = text.Copy(updating.key)
+                updated.RefreshThen(windowCall(key, fn(window CalendarWindow) void { window.populateCalendars() }))
+            })
+            const views = window.views
+            const address = calendar.Url()
+            menu.AddItem(i18n.TrIn("singularity-calendar", "Copy Link"), "edit-copy-symbolic", fn() void capture(views, $address) { views.GetClipboard().SetText(address) })
+            const leaving = window.Handle()
+            const left = calendar.Share()
+            menu.AddStyledItem(i18n.TrIn("singularity-calendar", "Unsubscribe"), "user-trash-symbolic", "destructive-action", fn() void capture($leaving, $left) { leaving.confirmUnsubscribe(left) })
+            UnparentWhenClosed(menu.Popover)
+            menu.Popup()
+        })
+        row.Action.AddSuffix(button)
+    }
+
+    fn addLocalOptions(self, row sinty.SwitchRow, provider sinty.CalendarProvider, chosen String) void {
+        const button = optionsButton()
+        const window = self.Handle()
+        const calendar = provider.Share()
+        const usual = text.Copy(chosen)
+        discard button.OnClicked(fn() void capture($window, $calendar, $usual, button) { window.localMenu(button, calendar, usual) })
+        row.Action.AddSuffix(button)
+    }
+
+    fn localMenu(self, button sit.Button, calendar sinty.CalendarProvider, chosen String) void {
+        const menu = sinty.NewContextMenu(button)
+        const id = calendar.Id()
+        match sinty.LocalProviderFrom(calendar) {
+            Some(local): {
+                const editing = self.Handle()
+                const edited = local.Share()
+                menu.AddItem(i18n.TrIn("singularity-calendar", "Edit"), "document-edit-symbolic", fn() void capture($editing, $edited) { editing.editCalendar(.Some(edited.Share())) })
+            }
+            None: {}
+        }
+        if id != chosen {
+            const using = self.Handle()
+            const used = text.Copy(id)
+            menu.AddItem(i18n.TrIn("singularity-calendar", "Use for New Events"), "emblem-default-symbolic", fn() void capture($using, $used) {
+                discard using.settings.SetString("default-calendar", used)
+                using.populateCalendars()
+            })
+        }
+        const importing = self.Handle()
+        const target = text.Copy(id)
+        menu.AddItem(i18n.TrIn("singularity-calendar", "Import Into"), "document-open-symbolic", fn() void capture($importing, $target) { importing.ChooseImport(target) })
+        const exporting = self.Handle()
+        const exported = calendar.Share()
+        menu.AddItem(i18n.TrIn("singularity-calendar", "Export"), "document-save-symbolic", fn() void capture($exporting, $exported) { exporting.exportCalendar(exported) })
+        match sinty.LocalProviderFrom(calendar) {
+            Some(local): {
+                if id != "local-provider" {
+                    const deleting = self.Handle()
+                    const deleted = local.Share()
+                    menu.AddStyledItem(i18n.TrIn("singularity-calendar", "Delete"), "user-trash-symbolic", "destructive-action",
+                        fn() void capture($deleting, $deleted) { deleting.confirmDelete(deleted) })
+                }
+            }
+            None: {}
+        }
+        UnparentWhenClosed(menu.Popover)
+        menu.Popup()
+    }
+
+    fn newCalendarMenu(self, button sit.Button) void {
+        const menu = sinty.NewContextMenu(button)
+        const making = self.Handle()
+        menu.AddItem(i18n.TrIn("singularity-calendar", "Empty Calendar"), "list-add-symbolic", fn() void capture($making) { making.NewCalendar() })
+        const following = self.Handle()
+        menu.AddItem(i18n.TrIn("singularity-calendar", "Subscribe to a Link"), "web-browser-symbolic", fn() void capture($following) { following.Subscribe() })
+        UnparentWhenClosed(menu.Popover)
+        menu.Popup()
+    }
+
+    fn exportCalendar(self, calendar sinty.CalendarProvider) void {
+        const dialog = sit.NewFileDialog()
+        dialog.SetTitle(i18n.TrIn("singularity-calendar", "Export Calendar"))
+        dialog.SetInitialName(calendar.Name() + ".ics")
+        const exported = calendar.Share()
+        dialog.SaveAsync(.Some(self.App.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($exported) {
+            const path = asked.SaveFinish($result) else { return }
+            const writable = exported.Writable() else { return }
+            writable.ExportFile(path, fn($result Result<void, String>) void {
+                match result {
+                    Ok: {}
+                    Err(problem): gio.Warning("singularity-calendar", problem)
+                }
+            })
+        })
+    }
+
+    /// Asks for a calendar file and brings its events in, into one calendar when its id is given.
+    fn ChooseImport(self, target String) void {
+        self.change(fn(&state windowState) void capture(target) { state.importTarget = text.Copy(target) })
+        const dialog = sit.NewFileDialog()
+        dialog.SetTitle(i18n.TrIn("singularity-calendar", "Import Events"))
+        const filter = sit.NewFileFilter()
+        filter.SetName(i18n.TrIn("singularity-calendar", "Calendar Files"))
+        filter.AddMimeType("text/calendar")
+        filter.AddSuffix("ics")
+        dialog.SetFilters([filter])
+        const window = self.Handle()
+        dialog.OpenAsync(.Some(self.App.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($window) {
+            const path = asked.OpenFinish($result) else { return }
+            window.OpenIcs(path)
+        })
+    }
+
+    /// Reads a calendar file: events to add, an answer to an invitation or a cancellation.
+    fn OpenIcs(self, path String) void {
+        const data = gio.FileGetContents(path) else problem {
+            gio.Warning("singularity-calendar", "Cannot read " + path + ": " + problem.Message)
+            return
+        }
+        const document = sinty.IcsParse(texts.MadeValid(data))
+        if document.Events.Len() == 0 return
+        if document.Method == "REPLY" {
+            ApplyReply(document)
+            return
+        }
+        if document.Method == "CANCEL" {
+            ApplyCancel(document)
+            return
+        }
+        self.askImportTarget(path, document)
+    }
+
+    fn askImportTarget(self, path String, document sinty.IcsDocument) void {
+        var asked = ""
+        self.change(fn(&state windowState) void capture(&asked) {
+            asked = text.Copy(state.importTarget)
+            state.importTarget = ""
+        })
+        const usual = if asked != "" { asked } else { self.defaultCalendar() }
+        var names = texts.NewList()
+        var ids = texts.NewList()
+        var selected u32 = 0
+        EditableCalendars().Each(fn(index i32, calendar sinty.WritableCalendarProvider) void capture(usual, &names, &ids, &selected) {
+            const provider = calendar.Provider()
+            names.Append(CalendarLabel(provider))
+            ids.Append(provider.Id())
+            if text.Equal(provider.Id(), usual) { selected = position(index) }
+        })
+        names.Append(i18n.TrIn("singularity-calendar", "New Calendar from File"))
+        const invite = document.Method == "REQUEST"
+        const count = document.Events.Len()
+        const first = col.At(document.Events, 0)
+        const body = if invite {
+            i18n.Fill1(i18n.TrIn("singularity-calendar", "Add \"%s\" to your calendar to reply."), first.Title)
+        } else {
+            counted(i18n.TrNIn("singularity-calendar", "%d event will be added.", "Adds %d events.", count), count)
+        }
+        const dialog = sinty.NewConfirmDialog(self.App.Window, if invite { i18n.TrIn("singularity-calendar", "Invitation") } else { i18n.TrIn("singularity-calendar", "Import Events") },
+            "x-office-calendar-symbolic", body, if invite { i18n.TrIn("singularity-calendar", "Add") } else { i18n.TrIn("singularity-calendar", "Import") }, .Suggested)
+        const drop = sinty.NewChoiceButtonFromStrings(names)
+        drop.SetSelected(selected)
+        drop.Button.SetHalign(.Center)
+        dialog.CustomArea().Append(drop.Button)
+        const window = self.Handle()
+        const file = text.Copy(path)
+        const day = first.StartTime.Clone()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($window, $file, $ids, $day, drop, invite) {
+            match answer {
+                Primary: window.importInto(file, ids, drop.Selected(), invite, day)
+                _: {}
+            }
+        })
+        dialog.Present()
+    }
+
+    fn importInto(self, path String, ids texts.List, selected u32, invite bool, day gio.DateTime) void {
+        const index = match i32.From(selected) {
+            Ok(found): found
+            Err(_): ids.Len()
+        }
+        const id = if index < ids.Len() {
+            ids.At(index)
+        } else {
+            sinty.LocalProviderCreate(sinty.CalendarManagerDefault(), baseName(path), nextColor()).Id()
+        }
+        const provider = sinty.CalendarManagerDefault().GetProvider(id) else { return }
+        const window = self.Handle()
+        const shown = day.Clone()
+        provider.ImportFile(path, fn($result Result<void, String>) void capture($window, $shown, invite) {
+            match result {
+                Ok: { if invite && window.App.Window.IsAlive() { window.openDay(shown) } }
+                Err(problem): gio.Warning("singularity-calendar", "Import failed: " + problem)
+            }
+        })
+    }
+
+    /// Asks for the name and color of a new calendar.
+    fn NewCalendar(self) void { self.editCalendar(.None) }
+
+    /// Asks for the address of a calendar to follow.
+    fn Subscribe(self) void {
+        const dialog = sinty.NewConfirmDialog(self.App.Window, i18n.TrIn("singularity-calendar", "Subscribe to Calendar"), "",
+            i18n.TrIn("singularity-calendar", "A sharing link from Proton Calendar, Google, Outlook or another service. Read-only, refreshed every 30 minutes."),
+            i18n.TrIn("singularity-calendar", "Subscribe"), .Suggested)
+        dialog.SetClosesOnPrimary(false)
+        const link = nameEntry("https://", "")
+        link.SetInputPurpose(.Url)
+        dialog.CustomArea().Append(link)
+        const name = nameEntry(i18n.TrIn("singularity-calendar", "Calendar Name (optional)"), "")
+        dialog.CustomArea().Append(name)
+        const problem = sit.NewLabel("")
+        problem.AddCssClass("error")
+        problem.SetWrap(true)
+        problem.SetVisible(false)
+        dialog.CustomArea().Append(problem)
+        const form = subscribeForm { dialog = dialog link = link name = name problem = problem key = text.Copy(self.key) }
+        const pressed = form.handle()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($pressed) {
+            match answer {
+                Primary: pressed.submit()
+                _: {}
+            }
+        })
+        const entered = form.handle()
+        discard link.OnActivate(fn() void capture($entered) { entered.submit() })
+        const named = form.handle()
+        discard name.OnActivate(fn() void capture($named) { named.submit() })
+        dialog.Present()
+        discard link.GrabFocus()
+    }
+
+    fn editWebCalendar(self, calendar sinty.WebCalendarProvider) void {
+        const dialog = sinty.NewConfirmDialog(self.App.Window, i18n.TrIn("singularity-calendar", "Edit Calendar"), "", calendar.Url(), i18n.TrIn("singularity-calendar", "Save"), .Suggested)
+        const name = nameEntry(i18n.TrIn("singularity-calendar", "Calendar Name"), calendar.Name())
+        dialog.CustomArea().Append(name)
+        const color = calendar.Color()
+        const colors = addColors(dialog.CustomArea(), color)
+        const window = self.Handle()
+        const edited = calendar.Share()
+        confirmForm(dialog, name, fn() void capture($window, $edited, $colors, $color, name) {
+            edited.SetName(name.GetText())
+            edited.SetColor(colors.chosen(color))
+            window.populateCalendars()
+        })
+    }
+
+    fn editCalendar(self, existing Option<sinty.LocalProvider>) void {
+        const creating = existing.IsNone()
+        var title = ""
+        var color = nextColor()
+        var id = ""
+        match existing {
+            Some(calendar): {
+                title = calendar.Name()
+                color = calendar.Color()
+                id = calendar.Id()
+            }
+            None: {}
+        }
+        const dialog = sinty.NewConfirmDialog(self.App.Window, if creating { i18n.TrIn("singularity-calendar", "New Calendar") } else { i18n.TrIn("singularity-calendar", "Edit Calendar") }, "", "",
+            if creating { i18n.TrIn("singularity-calendar", "Create") } else { i18n.TrIn("singularity-calendar", "Save") }, .Suggested)
+        const name = nameEntry(i18n.TrIn("singularity-calendar", "Calendar Name"), title)
+        dialog.CustomArea().Append(name)
+        const chosen = text.Copy(color)
+        const colors = addColors(dialog.CustomArea(), chosen)
+        const edited = text.Copy(id)
+        const window = self.Handle()
+        confirmForm(dialog, name, fn() void capture($window, $colors, $chosen, $edited, name) {
+            const typed = texts.Trim(name.GetText())
+            saveCalendar(edited, if typed != "" { typed } else { i18n.TrIn("singularity-calendar", "Calendar") }, colors.chosen(chosen))
+            window.populateCalendars()
+        })
+    }
+
+    fn confirmUnsubscribe(self, calendar sinty.WebCalendarProvider) void {
+        const dialog = sinty.NewConfirmDialog(self.App.Window, i18n.TrIn("singularity-calendar", "Unsubscribe?"), "user-trash-symbolic",
+            i18n.Fill1(i18n.TrIn("singularity-calendar", "Removes \"%s\" from this computer. The online calendar stays unchanged."), calendar.Name()),
+            i18n.TrIn("singularity-calendar", "Unsubscribe"), .Destructive)
+        const window = self.Handle()
+        const gone = calendar.Share()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($window, $gone) {
+            match answer {
+                Primary: {
+                    gone.Unsubscribe(sinty.CalendarManagerDefault())
+                    window.populateCalendars()
+                }
+                _: {}
+            }
+        })
+        dialog.Present()
+    }
+
+    fn confirmDelete(self, calendar sinty.LocalProvider) void {
+        const dialog = sinty.NewConfirmDialog(self.App.Window, i18n.TrIn("singularity-calendar", "Delete Calendar?"), "user-trash-symbolic",
+            i18n.Fill1(i18n.TrIn("singularity-calendar", "Deletes \"%s\" and all its events."), calendar.Name()), i18n.TrIn("singularity-calendar", "Delete"), .Destructive)
+        const window = self.Handle()
+        const gone = calendar.Share()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($window, $gone) {
+            match answer {
+                Primary: {
+                    const id = gone.Id()
+                    gone.Delete()
+                    sinty.CalendarManagerDefault().UnregisterProvider(id)
+                    window.populateCalendars()
+                }
+                _: {}
+            }
+        })
+        dialog.Present()
+    }
+
+    /// Asks the online accounts for what changed.
+    fn SyncNow(self) void {
+        services.AccountCalendarsRefreshOnline()
+        self.populateCalendars()
+    }
+}
+
+fn saveCalendar(id String, name String, color String) void {
+    const manager = sinty.CalendarManagerDefault()
+    if id == "" {
+        discard sinty.LocalProviderCreate(manager, name, color)
+        return
+    }
+    const provider = manager.GetProvider(id) else { return }
+    const local = sinty.LocalProviderFrom(provider) else { return }
+    local.SetName(name)
+    local.SetColor(color)
+}
+
+fn confirmForm(dialog sinty.ConfirmDialog, name sit.Entry, $save fn() void) void {
+    const saved = sinty.NewCallback<bool>(fn(entered bool) void capture($save) {
+        discard entered
+        save()
+    })
+    const typed = saved.Clone()
+    dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($saved) {
+        match answer {
+            Primary: saved.Call(false)
+            _: {}
+        }
+    })
+    discard name.OnActivate(fn() void capture($typed, dialog) {
+        typed.Call(true)
+        dialog.CloseDialog()
+    })
+    dialog.Present()
+    discard name.GrabFocus()
+}
+
+struct subscribeForm {
+    dialog sinty.ConfirmDialog
+    link sit.Entry
+    name sit.Entry
+    problem sit.Label
+    key String
+
+    fn handle(self) subscribeForm {
+        subscribeForm { dialog = self.dialog link = self.link name = self.name problem = self.problem key = text.Copy(self.key) }
+    }
+
+    fn submit(self) void {
+        if !self.link.GetSensitive() return
+        self.problem.SetVisible(true)
+        if texts.Trim(self.link.GetText()) == "" {
+            self.problem.SetLabel(i18n.TrIn("singularity-calendar", "Paste the calendar link first."))
+            return
+        }
+        self.problem.SetLabel(i18n.TrIn("singularity-calendar", "Checking the link"))
+        self.setBusy(true)
+        const form = self.handle()
+        sinty.WebCalendarSubscribe(sinty.CalendarManagerDefault(), self.name.GetText(), self.link.GetText(), .Some(nextColor()),
+            fn($result Result<sinty.WebCalendarProvider, String>) void capture($form) { form.finished($result) })
+    }
+
+    fn setBusy(self, busy bool) void {
+        self.link.SetSensitive(!busy)
+        self.name.SetSensitive(!busy)
+    }
+
+    fn finished(self, $result Result<sinty.WebCalendarProvider, String>) void {
+        match result {
+            Ok(calendar): {
+                discard calendar.Id()
+                withWindow(self.key, fn(window CalendarWindow) void {
+                    window.populateCalendars()
+                    window.refreshCurrent()
+                })
+                if self.dialog.Dialog.Window.IsAlive() { self.dialog.CloseDialog() }
+            }
+            Err(problem): {
+                if !self.dialog.Dialog.Window.IsAlive() return
+                self.problem.SetLabel(problem)
+                self.setBusy(false)
+            }
+        }
+    }
+}
+
+/// Deletes the events that their organizer cancelled.
+fn ApplyCancel(document sinty.IcsDocument) void {
+    document.Events.Each(fn(index i32, event sinty.CalendarEvent) void {
+        discard index
+        const id = text.Copy(event.Id)
+        EditableCalendars().Each(fn(at i32, calendar sinty.WritableCalendarProvider) void capture(id) {
+            discard at
+            if calendar.FindEvent(id).IsSome() { calendar.DeleteEvent(id) }
+        })
+    })
+}
+
+/// Keeps the answers that came back for events of this computer.
+fn ApplyReply(document sinty.IcsDocument) void {
+    document.Events.Each(fn(index i32, reply sinty.CalendarEvent) void {
+        discard index
+        if reply.Attendees.Len() == 0 return
+        EditableCalendars().Each(fn(at i32, calendar sinty.WritableCalendarProvider) void capture(reply) {
+            discard at
+            const existing = calendar.FindEvent(reply.Id) else { return }
+            var updated = existing.Clone()
+            updated.Attendees = mergedAnswers(existing.Attendees, reply.Attendees)
+            calendar.UpdateEvent(updated)
+        })
+    })
+}
+
+fn mergedAnswers(people col.Vec<sinty.CalendarAttendee>, answers col.Vec<sinty.CalendarAttendee>) col.Vec<sinty.CalendarAttendee> {
+    var merged = copyPeople(people)
+    answers.Each(fn(index i32, answer sinty.CalendarAttendee) void capture(&merged) {
+        discard index
+        if hasEmail(merged, answer.Email) {
+            merged = answered(merged, answer.Email, answer.Status)
+            return
+        }
+        merged.Push(answer.Clone())
+    })
+    merged
+}

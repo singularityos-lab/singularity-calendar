@@ -1,4 +1,4 @@
-project('singularity-calendar', ['vala', 'c'],
+project('singularity-calendar', 'c',
   version: '0.1.0',
   meson_version: '>= 0.59.0'
 )
@@ -7,70 +7,92 @@ i18n = import('i18n')
 add_project_arguments('-DGETTEXT_PACKAGE="singularity-calendar"', language: 'c')
 subdir('po')
 
-gnome = import('gnome')
+foundation_binary = get_option('foundation_binary')
 
-gtk_dep  = dependency('sit-1')
-gee_dep  = dependency('gee-0.8')
-soup_dep = dependency('libsoup-3.0')
-json_dep = dependency('json-glib-1.0')
-math_dep = meson.get_compiler('c').find_library('m')
+if get_option('legacy_vala')
+  add_languages('vala', native: false)
+  gnome = import('gnome')
 
-libsingularity_dep = dependency('singularity-1.0',
-  fallback: ['libsingularity', 'libsingularity_dep']
-)
+  gtk_dep  = dependency('sit-1')
+  gee_dep  = dependency('gee-0.8')
+  soup_dep = dependency('libsoup-3.0')
+  json_dep = dependency('json-glib-1.0')
+  math_dep = meson.get_compiler('c').find_library('m')
 
-if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
-  libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
-  add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  libsingularity_dep = dependency('singularity-1.0',
+    fallback: ['libsingularity', 'libsingularity_dep']
+  )
+
+  if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
+    libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
+    add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  endif
+
+  subdir('legacy/ui')
+
+  resources = gnome.compile_resources(
+    'singularity-calendar-resources',
+    'legacy/resources/dev.sinty.calendar.gresource.xml',
+    source_dir: [meson.current_source_dir() / 'legacy', meson.current_build_dir() / 'legacy'],
+    dependencies: main_ui
+  )
+
+  sources = files(
+    'legacy/src/main.vala',
+    'legacy/src/window.vala',
+    'legacy/src/calendar_bus.vala',
+    'legacy/src/app.vala',
+    'legacy/src/agent_intents.vala',
+    'legacy/src/event_store.vala',
+    'legacy/src/recurrence_editor.vala',
+    'legacy/src/event_editor.vala',
+    'legacy/src/event_details.vala',
+    'legacy/src/invitations.vala',
+    'legacy/src/search.vala',
+  )
+
+  executable('singularity-calendar',
+    sources + [resources],
+    dependencies: [gtk_dep, gee_dep, soup_dep, json_dep, libsingularity_dep, math_dep],
+    install: true
+  )
+
+  shared_module('singularity-calendar-widget',
+    files('legacy/widget/upcoming_widget.vala'),
+    dependencies: [gtk_dep, gee_dep, soup_dep, json_dep, libsingularity_dep],
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'widgets'
+  )
+  shared_module('singularity-calendar-card',
+    files('legacy/card/agent_card.vala'),
+    dependencies: [gtk_dep, gee_dep, json_dep, libsingularity_dep],
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'cards'
+  )
+  install_data('widget/dev.sinty.calendar.upcoming.widget',
+    install_dir: get_option('datadir') / 'singularity' / 'widgets'
+  )
+elif foundation_binary == ''
+  foundationc = find_program('foundationc')
+  custom_target('singularity-calendar',
+    output: 'singularity-calendar',
+    command: [foundationc, 'build', meson.current_source_dir() / 'singularity-calendar',
+              '--backend', 'llvm', '--native-link', 'sinty-system-core', '-o', '@OUTPUT@'],
+    build_always_stale: true,
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('bindir')
+  )
+else
+  install_data(foundation_binary,
+    rename: 'singularity-calendar',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('bindir')
+  )
 endif
 
-subdir('ui')
-
-resources = gnome.compile_resources(
-  'singularity-calendar-resources',
-  'resources/dev.sinty.calendar.gresource.xml',
-  source_dir: [meson.current_source_dir(), meson.current_build_dir()],
-  dependencies: main_ui
-)
-
-sources = files(
-  'src/main.vala',
-  'src/window.vala',
-  'src/calendar_bus.vala',
-  'src/app.vala',
-  'src/agent_intents.vala',
-  'src/event_store.vala',
-  'src/recurrence_editor.vala',
-  'src/event_editor.vala',
-  'src/event_details.vala',
-  'src/invitations.vala',
-  'src/search.vala',
-)
-
-executable('singularity-calendar',
-  sources + [resources],
-  dependencies: [gtk_dep, gee_dep, soup_dep, json_dep, libsingularity_dep, math_dep],
-  install: true
-)
-
-shared_module('singularity-calendar-widget',
-  files('widget/upcoming_widget.vala'),
-  dependencies: [gtk_dep, gee_dep, soup_dep, json_dep, libsingularity_dep],
-  install: true,
-  install_dir: get_option('libdir') / 'singularity' / 'widgets'
-)
-shared_module('singularity-calendar-card',
-  files('card/agent_card.vala'),
-  dependencies: [gtk_dep, gee_dep, json_dep, libsingularity_dep],
-  install: true,
-  install_dir: get_option('libdir') / 'singularity' / 'cards'
-)
 install_data('card/dev.sinty.calendar.card',
   install_dir: get_option('datadir') / 'singularity' / 'cards'
-)
-
-install_data('widget/dev.sinty.calendar.upcoming.widget',
-  install_dir: get_option('datadir') / 'singularity' / 'widgets'
 )
 
 install_data('data/capabilities/dev.sinty.Calendar1.ini', 'data/capabilities/dev.sinty.Collab.Event1.ini',

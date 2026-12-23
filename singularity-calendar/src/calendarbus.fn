@@ -1,0 +1,75 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.text
+
+fn calendarXml() String {
+    "<node><interface name='dev.sinty.Calendar1'>" +
+        "<method name='NewEventAt'><arg type='x' name='when' direction='in'/><arg type='b' name='timed' direction='in'/>" +
+        "<arg type='s' name='title' direction='in'/></method>" +
+        "<method name='ShowDay'><arg type='x' name='day' direction='in'/></method>" +
+        "<method name='OpenEvent'><arg type='s' name='calendar_id' direction='in'/><arg type='s' name='event_id' direction='in'/>" +
+        "<arg type='x' name='start' direction='in'/></method></interface></node>"
+}
+
+fn eventCollabXml() String {
+    "<node><interface name='dev.sinty.Collab.Event1'><method name='Receive'><arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='payload' direction='in'/><arg type='s' name='from' direction='in'/></method>" +
+        "<method name='Join'><arg type='s' name='session' direction='in'/><arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='snapshot' direction='in'/><arg type='s' name='role' direction='in'/>" +
+        "<arg type='s' name='from' direction='in'/></method></interface></node>"
+}
+
+@threadlocal
+var objects col.Vec<own sinty.Export> = col.NewVec<own sinty.Export>()
+
+/// Puts the objects other programs call on the bus.
+fn ExportObjects(host sinty.AppHost) void {
+    const bus = host.Application.Bus() else { return }
+    keepExport(bus.Export("/dev/sinty/calendar/Calendar", calendarXml(), "dev.sinty.Calendar1",
+        fn(call sinty.Invocation, parameters sinty.Variant) void capture(host) { answerCalendar(host, call, parameters) }))
+    keepExport(bus.Export("/dev/sinty/calendar/Collab", eventCollabXml(), "dev.sinty.Collab.Event1",
+        fn(call sinty.Invocation, parameters sinty.Variant) void capture(host) { answerCollab(host, call, parameters) }))
+}
+
+fn keepExport($exported Result<own sinty.Export, String>) void {
+    match $exported {
+        Ok(object): {
+            var pending Option<own sinty.Export> = .Some($object)
+            objects.Edit(fn(&all col.Vec<own sinty.Export>) void capture(&pending) {
+                const kept = replace pending with .None else { return }
+                all.Push($kept)
+            })
+        }
+        Err(problem): gio.Warning("singularity-calendar", problem)
+    }
+}
+
+fn answerCalendar(host sinty.AppHost, call sinty.Invocation, parameters sinty.Variant) void {
+    if call.Method == "NewEventAt" { ShowNewEvent(host, parameters.At(0).Int64(), parameters.At(1).Bool(), parameters.At(2).Text()) }
+    if call.Method == "ShowDay" { ShowDayAt(host, parameters.At(0).Int64()) }
+    if call.Method == "OpenEvent" { ShowEventAt(host, parameters.At(0).Text(), parameters.At(1).Text(), parameters.At(2).Int64()) }
+    call.ReturnEmpty()
+}
+
+fn answerCollab(host sinty.AppHost, call sinty.Invocation, parameters sinty.Variant) void {
+    if call.Method != "Receive" {
+        call.Fail("org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code15", "events are not shared in a session")
+        return
+    }
+    const directory = gio.XdgUserCacheDir() + "/singularity/calendar-received"
+    discard gio.MkdirWithParents(directory, 448)
+    const path = directory + "/" + gio.UuidStringRandom() + ".ics"
+    match gio.FileSetContents(path, bytes.FromText(parameters.At(1).Text())) {
+        Ok: {}
+        Err(problem): {
+            call.Fail("org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code24", problem.Message)
+            return
+        }
+    }
+    OpenCalendarFile(host, path)
+    call.ReturnEmpty()
+}

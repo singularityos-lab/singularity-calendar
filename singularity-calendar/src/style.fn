@@ -1,0 +1,46 @@
+package main
+
+fn calendarCss() String {
+    ".singularity-app:not(.ssd-mode) .cal-views > * {\n    padding-top: 44px;\n}\n" +
+        ".cal-nav-picker {\n    padding: 8px 6px;\n}\n" +
+        ".cal-nav-month-label {\n    font-weight: bold;\n    font-size: 13px;\n}\n" +
+        ".cal-nav-day-btn {\n    font-size: 12px;\n    min-width: 28px;\n    min-height: 26px;\n    padding: 0 2px;\n    border-radius: 13px;\n}\n" +
+        ".cal-nav-day-btn.busy {\n    font-weight: bold;\n}\n" +
+        ".cal-nav-day-btn.today {\n    background-color: @accent_bg_color;\n    color: @accent_fg_color;\n    font-weight: bold;\n}\n" +
+        ".cal-nav-day-btn.selected:not(.today) {\n    background-color: alpha(@accent_bg_color, 0.18);\n}\n" +
+        ".cal-nav-today-btn {\n    font-size: 11px;\n    padding: 2px 8px;\n    border-radius: 10px;\n    min-height: 22px;\n    margin: 0 4px;\n}\n" +
+        ".cal-dow-header {\n    border-bottom: 1px solid alpha(@window_fg_color, 0.08);\n}\n" +
+        ".cal-dow-label {\n    font-size: 11px;\n    font-weight: bold;\n    opacity: 0.6;\n    padding: 7px 0;\n}\n" +
+        ".cal-month-grid {\n    background-color: transparent;\n}\n" +
+        ".cal-day-cell {\n    border-right: 1px solid alpha(@window_fg_color, 0.07);\n    border-bottom: 1px solid alpha(@window_fg_color, 0.07);\n    min-height: 90px;\n    min-width: 60px;\n}\n" +
+        ".cal-day-cell.out-of-month {\n    opacity: 0.4;\n}\n" +
+        ".cal-day-cell.today {\n    background-color: alpha(@accent_bg_color, 0.06);\n}\n" +
+        "button.cal-day-num,\nbutton.cal-today-badge {\n    font-size: 12px;\n    min-height: 22px;\n    min-width: 22px;\n    padding: 0 5px;\n    border-radius: 11px;\n}\n" +
+        "button.cal-day-num {\n    opacity: 0.8;\n}\n" +
+        ".cal-today-badge {\n    background-color: @accent_bg_color;\n    color: @accent_fg_color;\n    font-weight: bold;\n    border-radius: 12px;\n    min-width: 24px;\n    min-height: 24px;\n    padding: 0 4px;\n}\n" +
+        "button.cal-more-label {\n    font-size: 11px;\n    opacity: 0.7;\n    min-height: 16px;\n    padding: 0 6px;\n}\n" +
+        "button.cal-event-chip {\n    font-size: 11px;\n    border-radius: 5px;\n    padding: 1px 0;\n    min-height: 18px;\n    background-image: none;\n    box-shadow: none;\n}\n" +
+        "button.cal-event-chip.compact {\n    min-height: 17px;\n}\n" +
+        "button.cal-timed-event {\n    border-radius: 6px;\n    padding: 2px 4px;\n    font-size: 11px;\n    background-image: none;\n    box-shadow: none;\n}\n" +
+        "button.cal-timed-event.dragging {\n    opacity: 0.75;\n}\n" +
+        "button.cal-timed-event.copying {\n    opacity: 1;\n    box-shadow: 0 0 0 2px @accent_bg_color;\n}\n" +
+        ".cal-event-time {\n    font-size: 10px;\n    opacity: 0.75;\n}\n" +
+        ".cal-week-header {\n    border-bottom: 1px solid alpha(@window_fg_color, 0.07);\n}\n" +
+        "button.cal-week-day-btn {\n    border-radius: 10px;\n    padding: 4px 0;\n}\n" +
+        ".cal-week-day-num {\n    font-size: 18px;\n    font-weight: 300;\n}\n" +
+        ".cal-all-day-row {\n    border-bottom: 1px solid alpha(@window_fg_color, 0.1);\n    padding: 3px 0;\n}\n" +
+        ".cal-all-day-cell {\n    padding: 0 2px;\n}\n" +
+        ".cal-time-label {\n    font-size: 10px;\n    opacity: 0.55;\n    padding-right: 8px;\n}\n" +
+        ".cal-day-column {\n    border-left: 1px solid alpha(@window_fg_color, 0.07);\n}\n" +
+        ".cal-hour-slot {\n    border-bottom: 1px solid alpha(@window_fg_color, 0.06);\n}\n" +
+        ".cal-now-line {\n    background-color: @error_color;\n    min-height: 2px;\n}\n" +
+        ".cal-create-ghost {\n    background-color: alpha(@accent_bg_color, 0.25);\n    border: 1px dashed @accent_bg_color;\n    border-radius: 6px;\n}\n" +
+        ".cal-event-dot {\n    border-radius: 999px;\n    min-width: 10px;\n    min-height: 10px;\n}\n" +
+        ".cal-color-choice {\n    min-width: 22px;\n    min-height: 22px;\n    padding: 0;\n    border-radius: 999px;\n}\n" +
+        ".cal-color-choice:checked {\n    box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px @accent_bg_color;\n}\n" +
+        ".cal-details {\n    padding: 14px 16px;\n}\n" +
+        ".cal-details-title {\n    font-size: 16px;\n    font-weight: 700;\n}\n" +
+        ".cal-attendee-status {\n    font-size: 11px;\n}\n" +
+        ".cal-invite-banner {\n    background-color: alpha(@accent_bg_color, 0.12);\n    border-radius: 10px;\n    padding: 8px 10px;\n}\n" +
+        ".cal-weekday-toggle {\n    min-width: 30px;\n    min-height: 30px;\n    padding: 0;\n    border-radius: 999px;\n}\n"
+}
