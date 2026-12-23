@@ -252,6 +252,12 @@ fn calendarMenu() sit.Menu {
 
 fn main(args [String]) i32 {
     i18n.SetLocale("singularity-calendar", i18n.ProgramLocaleDirectory())
+    var options = sinty.NewAppOptions("singularity-calendar")
+    options.Add("new-event", "", i18n.TrIn("singularity-calendar", "Start a new event today"), "")
+    match options.Settle(args) {
+        Some(status): { return status }
+        None: {}
+    }
     sinty.RunApp<CalendarApp>(appId(), "singularity-calendar", i18n.TrIn("singularity-calendar", "Calendar"), true, args, fn(host sinty.AppHost) CalendarApp {
         CalendarApp { host = host pendingNew = false }
     })
