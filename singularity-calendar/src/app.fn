@@ -31,7 +31,7 @@ struct CalendarApp implements sinty.AppState<CalendarApp> {
     pendingNew bool
 
     fn Startup(&self, host sinty.AppHost) void {
-        sinty.LoadCss(calendarCss())
+        sinty.LoadCssUnderTheme(calendarCss())
         RegisterCalendars()
         InstallIntents(host)
         ExportObjects(host)
