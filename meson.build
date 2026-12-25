@@ -71,6 +71,7 @@ if get_option('legacy_vala')
   )
 elif foundation_binary == ''
   foundationc = find_program('foundationc')
+  run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'singularity-calendar', check: true)
   custom_target('singularity-calendar',
     output: 'singularity-calendar',
     command: [foundationc, 'build', meson.current_source_dir() / 'singularity-calendar',
@@ -91,6 +92,7 @@ endif
 foundation_widget = get_option('foundation_widget')
 
 if not get_option('legacy_vala') and foundation_widget == ''
+  run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'widget', check: true)
   widget_bundle = custom_target('widget-bundle',
     output: 'widget-bundle',
     command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'widget',
@@ -116,6 +118,7 @@ endif
 foundation_card = get_option('foundation_card')
 
 if not get_option('legacy_vala') and foundation_card == ''
+  run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'card', check: true)
   card_bundle = custom_target('card-bundle',
     output: 'card-bundle',
     command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'card',
