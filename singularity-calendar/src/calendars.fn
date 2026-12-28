@@ -126,7 +126,7 @@ fn baseName(path String) String {
 
 methods CalendarWindow {
     fn populateCalendars(self) void {
-        self.group.Clear()
+        self.group.EndRows()
         removeChildren(self.accounts)
         const window = self.Handle()
         var groups = col.NewMap<sinty.PreferencesGroup>()
