@@ -67,7 +67,7 @@ fn optionsButton() sit.Button {
     button
 }
 
-fn removeChildren(box sit.Box) void { sinty.ClearBox(box) }
+fn removeChildren(box sit.Box) void { sinty.DropChildren(box) }
 
 fn nameEntry(hint String, value String) sit.Entry {
     const entry = sit.NewEntry()

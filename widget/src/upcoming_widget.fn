@@ -126,6 +126,7 @@ fn reload(list sit.Box, week sit.Box, wide bool, loading values.Var<loadState>) 
 }
 
 fn clearBox(box sit.Box) void {
+    sit.ReleaseChildren(box)
     while true {
         const child = box.GetFirstChild() else { return }
         box.Remove(child)

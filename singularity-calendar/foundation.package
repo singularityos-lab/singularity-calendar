@@ -9,7 +9,7 @@ test_source tests
 dependency gvariant ^0.1.0 registry foundation
 dependency sit ^1.0.0 registry foundation
 dependency sit.gio ^1.0.0 registry foundation
-dependency sinty ^0.2.0 registry foundation
+dependency sinty ^0.2.11 registry foundation
 dependency sinty.services ^0.2.0 registry foundation
 dependency sinty.json ^0.1.5 registry foundation
 dependency sinty.collections ^0.1.2 registry foundation
