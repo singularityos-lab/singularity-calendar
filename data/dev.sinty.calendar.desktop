@@ -2,7 +2,11 @@
 Version=1.0
 Type=Application
 Name=Calendar
+Name[es]=Calendario
+Name[it]=Calendario
 Comment=Events, invitations and online calendars
+Comment[es]=Eventos, invitaciones y calendarios en línea
+Comment[it]=Eventi, inviti e calendari online
 Icon=dev.sinty.calendar
 Exec=singularity-calendar %U
 MimeType=text/calendar;
@@ -12,4 +16,6 @@ Actions=new-event;
 
 [Desktop Action new-event]
 Name=New Event
+Name[es]=Nuevo evento
+Name[it]=Nuovo evento
 Exec=singularity-calendar --new-event

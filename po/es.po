@@ -1,0 +1,637 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-calendar\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "%B %Y"
+msgstr "%B de %Y"
+
+#, c-format
+msgid "%a %-d %B"
+msgstr "%a %-d de %B"
+
+#, c-format
+msgid "%a %-d %B %Y"
+msgstr "%a %-d de %B de %Y"
+
+#, c-format
+msgid "%d day before"
+msgid_plural "%d days before"
+msgstr[0] "%d día antes"
+msgstr[1] "%d días antes"
+
+#, c-format
+msgid "%d event will be added."
+msgid_plural "Adds %d events."
+msgstr[0] "Se añadirá %d evento."
+msgstr[1] "Añade %d eventos."
+
+#, c-format
+msgid "%d going, %d not going, %d awaiting"
+msgstr "%d asisten, %d no asisten, %d sin responder"
+
+#, c-format
+msgid "%d h %d min by car"
+msgstr "%d h %d min en coche"
+
+#, c-format
+msgid "%d hour before"
+msgid_plural "%d hours before"
+msgstr[0] "%d hora antes"
+msgstr[1] "%d horas antes"
+
+#, c-format
+msgid "%d min by car"
+msgid_plural "%d min by car"
+msgstr[0] "%d min en coche"
+msgstr[1] "%d min en coche"
+
+#, c-format
+msgid "%d minute before"
+msgid_plural "%d minutes before"
+msgstr[0] "%d minuto antes"
+msgstr[1] "%d minutos antes"
+
+#, c-format
+msgid "%d more event"
+msgid_plural "%d more events"
+msgstr[0] "%d evento más"
+msgstr[1] "%d eventos más"
+
+#, c-format
+msgid "%s (copy)"
+msgstr "%s (copia)"
+
+#, c-format
+msgid "%s (organizer)"
+msgstr "%s (organizador)"
+
+#, c-format
+msgid "%s, %d°"
+msgstr "%s, %d°"
+
+#, c-format
+msgid "%s, %d°, %d%% chance of rain"
+msgstr "%s, %d°, %d%% de probabilidad de lluvia"
+
+#, c-format
+msgid "%s, all day"
+msgstr "%s, todo el día"
+
+msgid "1 week before"
+msgstr "1 semana antes"
+
+msgid "A sharing link from Proton Calendar, Google, Outlook or another service. Read-only, refreshed every 30 minutes."
+msgstr "Un enlace compartido de Proton Calendar, Google, Outlook u otro servicio. Solo lectura, se actualiza cada 30 minutos."
+
+msgid "Accepted"
+msgstr "Aceptado"
+
+msgid "Account Settings"
+msgstr "Configuración de la cuenta"
+
+msgid "Add"
+msgstr "Añadir"
+
+#, c-format
+msgid "Add \"%s\" to your calendar to reply."
+msgstr "Añade \"%s\" a tu calendario para responder."
+
+msgid "Add people by email"
+msgstr "Añadir personas por correo"
+
+msgid "After"
+msgstr "Después de"
+
+msgid "All Day"
+msgstr "Todo el día"
+
+msgid "All Events"
+msgstr "Todos los eventos"
+
+msgid "All day"
+msgstr "Todo el día"
+
+msgid "At start"
+msgstr "Al empezar"
+
+msgid "At time of event"
+msgstr "A la hora del evento"
+
+msgid "Awaiting reply"
+msgstr "Sin responder"
+
+msgid "Calendar"
+msgstr "Calendario"
+
+msgid "Calendar Files"
+msgstr "Archivos de calendario"
+
+msgid "Calendar Name"
+msgstr "Nombre del calendario"
+
+msgid "Calendar Name (optional)"
+msgstr "Nombre del calendario (opcional)"
+
+msgid "Calendar Options"
+msgstr "Opciones del calendario"
+
+msgid "Calendars"
+msgstr "Calendarios"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+#, c-format
+msgid "Cancelled: %s"
+msgstr "Cancelado: %s"
+
+msgid "Change only this event or the whole series?"
+msgstr "¿Cambiar solo este evento o toda la serie?"
+
+msgid "Checking the link"
+msgstr "Comprobando el enlace"
+
+msgid "Checking the weather…"
+msgstr "Consultando el tiempo…"
+
+msgid "Checking travel time…"
+msgstr "Calculando el tiempo de viaje…"
+
+msgid "Clear Search"
+msgstr "Borrar búsqueda"
+
+msgid "Close Window"
+msgstr "Cerrar ventana"
+
+#, c-format
+msgid "Copied \"%s\""
+msgstr "Se copió \"%s\""
+
+msgid "Copy"
+msgstr "Copiar"
+
+msgid "Copy Event"
+msgstr "Copiar evento"
+
+msgid "Copy Link"
+msgstr "Copiar enlace"
+
+msgid "Could not update"
+msgstr "No se pudo actualizar"
+
+msgid "Create"
+msgstr "Crear"
+
+msgid "Daily"
+msgstr "Cada día"
+
+msgid "Day"
+msgstr "Día"
+
+msgid "Declined"
+msgstr "Rechazado"
+
+msgid "Default"
+msgstr "Predeterminado"
+
+msgid "Delegated"
+msgstr "Delegado"
+
+msgid "Delete"
+msgstr "Eliminar"
+
+msgid "Delete Calendar?"
+msgstr "¿Eliminar el calendario?"
+
+msgid "Delete Event?"
+msgstr "¿Eliminar el evento?"
+
+msgid "Delete Recurring Event"
+msgstr "Eliminar evento periódico"
+
+msgid "Delete and Notify"
+msgstr "Eliminar y avisar"
+
+msgid "Delete only this event, or more of the series?"
+msgstr "¿Eliminar solo este evento o más de la serie?"
+
+#, c-format
+msgid "Deletes \"%s\" and all its events."
+msgstr "Elimina \"%s\" y todos sus eventos."
+
+#, c-format
+msgid "Deletes \"%s\"."
+msgstr "Elimina \"%s\"."
+
+msgid "Duplicate"
+msgstr "Duplicar"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Edit Calendar"
+msgstr "Editar calendario"
+
+msgid "Edit Event"
+msgstr "Editar evento"
+
+#, c-format
+msgid "Email the event to %d person so they can add it to their calendar and reply."
+msgid_plural "Emails the event to %d people."
+msgstr[0] "Envía el evento por correo a %d persona, que puede añadirlo a su calendario y responder."
+msgstr[1] "Envía el evento por correo a %d personas."
+
+msgid "Empty Calendar"
+msgstr "Calendario vacío"
+
+msgid "Ends"
+msgstr "Termina"
+
+msgid "Event Name"
+msgstr "Nombre del evento"
+
+msgid "Event copied. Select a day and press Ctrl+V."
+msgstr "Evento copiado. Selecciona un día y pulsa Ctrl+V."
+
+msgid "Event deleted"
+msgstr "Evento eliminado"
+
+msgid "Events from a calendar file"
+msgstr "Eventos de un archivo de calendario"
+
+msgid "Every"
+msgstr "Cada"
+
+msgid "Export"
+msgstr "Exportar"
+
+msgid "Export Calendar"
+msgstr "Exportar calendario"
+
+msgid "Export Event"
+msgstr "Exportar evento"
+
+msgid "File"
+msgstr "Archivo"
+
+msgid "Find"
+msgstr "Buscar"
+
+msgid "Follow a calendar published online"
+msgstr "Seguir un calendario publicado en línea"
+
+#, c-format
+msgid "Forecast for %s"
+msgstr "Previsión para %s"
+
+#, c-format
+msgid "From %s"
+msgstr "De %s"
+
+msgid "Go"
+msgstr "Ir"
+
+msgid "Going"
+msgstr "Asistirá"
+
+msgid "Going?"
+msgstr "¿Asistirás?"
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Import Events"
+msgstr "Importar eventos"
+
+msgid "Import Into"
+msgstr "Importar en"
+
+msgid "Import…"
+msgstr "Importar…"
+
+msgid "Invitation"
+msgstr "Invitación"
+
+#, c-format
+msgid "Invitation saved to %s"
+msgstr "Invitación guardada en %s"
+
+#, c-format
+msgid "Invitation: %s"
+msgstr "Invitación: %s"
+
+msgid "Invite"
+msgstr "Invitar"
+
+msgid "Invite people and send them the event by email."
+msgstr "Invita a personas y envíales el evento por correo."
+
+#, c-format
+msgid "Leave by %s, %s"
+msgstr "Sal antes de las %s, %s"
+
+#, c-format
+msgid "Leave now, %s"
+msgstr "Sal ahora, %s"
+
+msgid "List"
+msgstr "Lista"
+
+msgid "Location or Video Call Link"
+msgstr "Lugar o enlace de la videollamada"
+
+msgid "Mark Done"
+msgstr "Marcar como hecho"
+
+msgid "Maybe"
+msgstr "Quizás"
+
+msgid "Month"
+msgstr "Mes"
+
+msgid "Monthly"
+msgstr "Cada mes"
+
+msgid "Never"
+msgstr "Nunca"
+
+msgid "New Calendar"
+msgstr "Nuevo calendario"
+
+msgid "New Calendar from File"
+msgstr "Nuevo calendario desde un archivo"
+
+msgid "New Calendar…"
+msgstr "Nuevo calendario…"
+
+msgid "New Event"
+msgstr "Nuevo evento"
+
+msgid "Next"
+msgstr "Siguiente"
+
+msgid "No"
+msgstr "No"
+
+msgid "No Events Found"
+msgstr "No se encontraron eventos"
+
+msgid "No calendar to save this event to. Add one in Settings."
+msgstr "No hay calendario donde guardar el evento. Añade uno en Configuración."
+
+msgid "No events"
+msgstr "No hay eventos"
+
+#, c-format
+msgid "No events match “%s”."
+msgstr "Ningún evento coincide con “%s”."
+
+msgid "None"
+msgstr "Ninguno"
+
+msgid "Not going"
+msgstr "No asistirá"
+
+msgid "Notes"
+msgstr "Notas"
+
+msgid "Nothing Planned"
+msgstr "Nada previsto"
+
+msgid "Nothing planned"
+msgstr "Nada planificado"
+
+msgid "Nothing planned for today or tomorrow"
+msgstr "Nada previsto para hoy ni mañana"
+
+msgid "Nothing planned in the next 60 days"
+msgstr "Nada previsto en los próximos 60 días"
+
+msgid "Nothing to paste. Copy an event first."
+msgstr "Nada que pegar. Copia antes un evento."
+
+msgid "Offline. Changes sync when back online."
+msgstr "Sin conexión. Los cambios se sincronizan al volver a conectarte."
+
+msgid "On Date"
+msgstr "En la fecha"
+
+#, c-format
+msgid "On day %d"
+msgstr "El día %d"
+
+#, c-format
+msgid "On the %s %s"
+msgstr "El %s %s"
+
+#, c-format
+msgid "On the last %s"
+msgstr "El último día: %s"
+
+msgid "Open in Tasks"
+msgstr "Abrir en Tareas"
+
+msgid "Optional"
+msgstr "Opcional"
+
+#, c-format
+msgid "Organized by %s"
+msgstr "Organizado por %s"
+
+msgid "Paste Event"
+msgstr "Pegar evento"
+
+msgid "Paste the calendar link first."
+msgstr "Pega primero el enlace del calendario."
+
+#, c-format
+msgid "Pasted \"%s\" on %s"
+msgstr "Se pegó \"%s\" el %s"
+
+msgid "People"
+msgstr "Personas"
+
+msgid "Previous"
+msgstr "Anterior"
+
+msgid "Quit"
+msgstr "Salir"
+
+msgid "Read-only"
+msgstr "Solo lectura"
+
+msgid "Reminder"
+msgstr "Recordatorio"
+
+msgid "Remove"
+msgstr "Quitar"
+
+#, c-format
+msgid "Removes \"%s\" from this computer. The online calendar stays unchanged."
+msgstr "Quita \"%s\" de este equipo. El calendario en línea no cambia."
+
+msgid "Repeat"
+msgstr "Repetir"
+
+#, c-format
+msgid "Route to %s from your location"
+msgstr "Ruta a %s desde tu ubicación"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Save Recurring Event"
+msgstr "Guardar evento periódico"
+
+msgid "Search Events"
+msgstr "Buscar eventos"
+
+msgid "Search Results"
+msgstr "Resultados de la búsqueda"
+
+msgid "Send"
+msgstr "Enviar"
+
+msgid "Send Invitations"
+msgstr "Enviar invitaciones"
+
+msgid "Send Invitations?"
+msgstr "¿Enviar invitaciones?"
+
+msgid "Send Updates?"
+msgstr "¿Enviar los cambios?"
+
+msgid "Send to…"
+msgstr "Enviar a…"
+
+#, c-format
+msgid "Sent to %s"
+msgstr "Enviado a %s"
+
+msgid "Set your email in Calendar settings to organize invitations."
+msgstr "Pon tu correo en la configuración de Calendario para organizar invitaciones."
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Share"
+msgstr "Compartir"
+
+msgid "Show Weekends"
+msgstr "Mostrar los fines de semana"
+
+msgid "Sign in again in Settings"
+msgstr "Vuelve a iniciar sesión en Configuración"
+
+msgid "Some email addresses are invalid."
+msgstr "Algunas direcciones de correo no son válidas."
+
+msgid "Start a new event today"
+msgstr "Crear un evento hoy"
+
+msgid "Starts"
+msgstr "Empieza"
+
+msgid "Subscribe"
+msgstr "Suscribirse"
+
+msgid "Subscribe to Calendar"
+msgstr "Suscribirse al calendario"
+
+msgid "Subscribe to Calendar…"
+msgstr "Suscribirse a un calendario…"
+
+msgid "Subscribe to a Link"
+msgstr "Suscribirse a un enlace"
+
+msgid "Sync Now"
+msgstr "Sincronizar ahora"
+
+#, c-format
+msgid "Sync failed: %s"
+msgstr "No se pudo sincronizar: %s"
+
+msgid "Syncing…"
+msgstr "Sincronizando…"
+
+msgid "Tentative"
+msgstr "Provisional"
+
+msgid "The event must end after it starts."
+msgstr "El evento debe terminar después de empezar."
+
+msgid "This Event"
+msgstr "Este evento"
+
+msgid "This and Following Events"
+msgstr "Este evento y los siguientes"
+
+msgid "Today"
+msgstr "Hoy"
+
+msgid "Toggle Sidebar"
+msgstr "Mostrar u ocultar la barra lateral"
+
+msgid "Tomorrow"
+msgstr "Mañana"
+
+msgid "Unsubscribe"
+msgstr "Cancelar suscripción"
+
+msgid "Unsubscribe?"
+msgstr "¿Cancelar la suscripción?"
+
+msgid "Untitled Event"
+msgstr "Evento sin título"
+
+msgid "Upcoming Events"
+msgstr "Próximos eventos"
+
+msgid "Update Now"
+msgstr "Actualizar ahora"
+
+msgid "Use for New Events"
+msgstr "Usar para los eventos nuevos"
+
+msgid "View"
+msgstr "Ver"
+
+msgid "Week"
+msgstr "Semana"
+
+msgid "Weekly"
+msgstr "Cada semana"
+
+msgid "Yearly"
+msgstr "Cada año"
+
+msgid "Yes"
+msgstr "Sí"
+
+msgid "Yesterday"
+msgstr "Ayer"
+
+msgid "day"
+msgid_plural "days"
+msgstr[0] "día"
+msgstr[1] "días"
+
+msgid "month"
+msgid_plural "months"
+msgstr[0] "mes"
+msgstr[1] "meses"
+
+msgid "week"
+msgid_plural "weeks"
+msgstr[0] "semana"
+msgstr[1] "semanas"
+
+msgid "year"
+msgid_plural "years"
+msgstr[0] "año"
+msgstr[1] "años"
